@@ -186,12 +186,21 @@ function vds_auditoria_analisar_chamado($local, $eventosRemotos = [], $dataRefer
 
     // 1. Timestamp de Abertura
     $tsAbertura = null;
-    if (!empty($local['abertura'])) {
+    $dadosJson = !empty($local['dados_json']) ? (is_array($local['dados_json']) ? $local['dados_json'] : json_decode($local['dados_json'], true)) : [];
+
+    // Prioridade 1: dthora ou dtini da VDS (data e hora real de abertura oficial do chamado)
+    if (!empty($dadosJson['dthora'])) {
+        $tsAbertura = vds_auditoria_parse_timestamp($dadosJson['dthora']);
+    } elseif (!empty($dadosJson['dtini'])) {
+        $tsAbertura = vds_auditoria_parse_timestamp($dadosJson['dtini']);
+    }
+
+    // Prioridade 2: Coluna abertura do banco local
+    if (!$tsAbertura && !empty($local['abertura'])) {
         $tsAbertura = vds_auditoria_parse_timestamp($local['abertura']);
     }
 
-    $dadosJson = !empty($local['dados_json']) ? (is_array($local['dados_json']) ? $local['dados_json'] : json_decode($local['dados_json'], true)) : [];
-
+    // Fallbacks secundários
     if (!$tsAbertura && !empty($dadosJson['abertura'])) {
         $tsAbertura = vds_auditoria_parse_timestamp($dadosJson['abertura']);
     }

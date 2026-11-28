@@ -230,136 +230,197 @@ function vds_get_ocorrencia_detalhe($ocorrenciaId, $usuarioIdConselho = null) {
         $debug['error_log'][] = 'Token da VDS não encontrado no banco (vds_tokens). Faça login em Configurações.';
     }
 
-    // 2. Se a ocorrência não existe no banco ou não tem uuid_remoto, consulta na VDS por Protocolo
+    // 2. Se a ocorrência não existe no banco ou não tem uuid_remoto, consulta na VDS por Protocolo ou ID
     if ((!$ocorrencia || empty($ocorrencia['uuid_remoto'])) && $token) {
-        $protoSearch = !empty($ocorrencia['protocolo_vds']) ? $ocorrencia['protocolo_vds'] : $ocoStr;
+        $protoSearch = !empty($ocorrencia['protocolo_vds']) ? trim((string)$ocorrencia['protocolo_vds']) : trim((string)$ocoStr);
         if (!empty($protoSearch)) {
-            $urlSearch = VDS_BASE_URL . '/ocorrencia?page=1&limit=20&sortBy=dtExibicao&order=desc&Lida=9&Caixa=0&Protocolo=' . urlencode($protoSearch);
-            $debug['search_api_called'] = true;
-            $debug['search_url'] = $urlSearch;
+            // IDs internos da VDS e legados possuem 8 ou mais dígitos, enquanto números de protocolo possuem até 7 dígitos (geralmente 4 a 6)
+            $isLargeId = (is_numeric($protoSearch) && strlen($protoSearch) >= 8);
+            $debug['search_is_large_id'] = $isLargeId;
+            $debug['search_identifier'] = $protoSearch;
 
-            $chSearch = curl_init($urlSearch);
-            curl_setopt_array($chSearch, [
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => 8,
-                CURLOPT_CONNECTTIMEOUT => 4,
-                CURLOPT_HTTPHEADER => [
-                    'Authorization: Bearer ' . $token,
-                    'Origin: ' . VDS_ORIGIN_HEADER
-                ]
-            ]);
-            $respSearch = curl_exec($chSearch);
-            $codeSearch = curl_getinfo($chSearch, CURLINFO_HTTP_CODE);
-            $curlErrStr = curl_error($chSearch);
-            curl_close($chSearch);
+            $execQuickCurl = function($urlPath) use ($token) {
+                $ch = curl_init(VDS_BASE_URL . $urlPath);
+                curl_setopt_array($ch, [
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_TIMEOUT => 8,
+                    CURLOPT_CONNECTTIMEOUT => 4,
+                    CURLOPT_SSL_VERIFYPEER => false,
+                    CURLOPT_HTTPHEADER => [
+                        'Authorization: Bearer ' . $token,
+                        'Origin: ' . VDS_ORIGIN_HEADER
+                    ]
+                ]);
+                $resp = curl_exec($ch);
+                $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $err = curl_error($ch);
+                curl_close($ch);
+                return ['code' => $code, 'err' => $err, 'json' => $resp ? json_decode($resp, true) : null, 'raw' => $resp];
+            };
 
-            if ($codeSearch === 401) {
-                vds_mark_token_expired($token);
-            }
+            $item = null;
 
-            $debug['search_http_code'] = $codeSearch;
-            $debug['search_raw_response'] = $respSearch;
-            if ($curlErrStr) {
-                $debug['error_log'][] = "Erro cURL na busca de protocolo: {$curlErrStr}";
-            }
+            if ($isLargeId) {
+                // Se for ID longo (>= 8 dígitos), busca especificamente por ID para não contaminar a busca de protocolo
+                $debug['search_api_called'] = true;
+                $debug['search_url'] = VDS_BASE_URL . '/ocorrencia/' . urlencode($protoSearch);
 
-            if ($codeSearch === 200 && $respSearch) {
-                $dataSearch = json_decode($respSearch, true);
-                $regsSearch = $dataSearch['regs'] ?? ($dataSearch['items'] ?? []);
-                $debug['search_regs_count'] = count($regsSearch);
-
-                if (!empty($regsSearch[0])) {
-                    $item = $regsSearch[0];
-                    $realOcoId = (int)($item['ocorrenciaId'] ?? ($item['id'] ?? 0));
-                    $realProtocolo = $item['protocolo'] ?? $protoSearch;
-                    $realUuid = $item['uuid'] ?? null;
-                    
-                    // Parsear bloco e unidade do campo 'cargo'
-                    $bloco = null;
-                    $unidade = null;
-                    $cargoStr = $item['cargo'] ?? '';
-                    if (preg_match('/Bl(?:oco|\.)\s*([A-Za-z0-9]+)\s*-\s*(\d+)/i', $cargoStr, $bu)) {
-                        $bloco = trim($bu[1]);
-                        $unidade = trim($bu[2]);
+                // Tentativa 1: GET direto por ID no endpoint de detalhe
+                $r1 = $execQuickCurl('/ocorrencia/' . urlencode($protoSearch));
+                $debug['search_http_code'] = $r1['code'];
+                if ($r1['code'] === 401) {
+                    vds_mark_token_expired($token);
+                }
+                if ($r1['code'] === 200 && is_array($r1['json'])) {
+                    $candId = (int)($r1['json']['ocorrenciaId'] ?? ($r1['json']['id'] ?? 0));
+                    if ($candId === (int)$protoSearch || !empty($r1['json']['uuid'])) {
+                        $item = $r1['json'];
                     }
-                    if (empty($bloco)) { $bloco = 'Z'; }
-                    if (empty($unidade)) { $unidade = '999'; }
+                }
 
-                    $rawDt = $item['dtExibicao'] ?? ($item['dthora'] ?? null);
-                    if ($rawDt && preg_match('/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}:\d{2}:\d{2})/', $rawDt, $m)) {
-                        $abertura = "{$m[3]}-{$m[2]}-{$m[1]} {$m[4]}";
-                    } elseif ($rawDt && preg_match('/^\d{4}-\d{2}-\d{2}/', $rawDt)) {
-                        $abertura = date('Y-m-d H:i:s', strtotime($rawDt));
-                    } else {
-                        $abertura = date('Y-m-d H:i:s');
-                    }
-
-                    $ocoTipo = (int)($item['tipoId'] ?? ($item['tipo'] ?? 115));
-                    $status = $item['statusNome'] ?? 'Aberto';
-                    $jsonEnc = json_encode($item, JSON_UNESCAPED_UNICODE);
-
-                    if ($ocorrencia) {
-                        // Atualizar dados remotos e corrigir bloco/unidade se necessário
-                        $blocoReal = ($bloco !== 'Z') ? $bloco : null;
-                        $unidadeReal = ($unidade !== '999') ? $unidade : null;
-                        $stmtUp = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), dados_json = ? WHERE id = ?");
-                        mysqli_stmt_bind_param($stmtUp, "ssisssi", $realUuid, $realProtocolo, $ocoTipo, $blocoReal, $unidadeReal, $jsonEnc, $ocorrencia['id']);
-                        if (!mysqli_stmt_execute($stmtUp)) {
-                            $debug['error_log'][] = "Erro MySQL UPDATE: " . mysqli_stmt_error($stmtUp);
+                // Tentativa 2: Busca por query param ocorrenciaId= na listagem
+                if (!$item) {
+                    $r2 = $execQuickCurl('/ocorrencia?page=1&limit=5&sortBy=dtExibicao&order=desc&Lida=9&Caixa=0&ocorrenciaId=' . urlencode($protoSearch));
+                    if ($r2['code'] === 200 && is_array($r2['json'])) {
+                        $regs = $r2['json']['regs'] ?? ($r2['json']['items'] ?? []);
+                        foreach ($regs as $cand) {
+                            $candId = (int)($cand['ocorrenciaId'] ?? ($cand['id'] ?? 0));
+                            if ($candId === (int)$protoSearch) {
+                                $item = $cand;
+                                break;
+                            }
                         }
-                        mysqli_stmt_close($stmtUp);
-
-                        $ocorrencia['uuid_remoto'] = $realUuid;
-                        $ocorrencia['protocolo_vds'] = $realProtocolo;
-                        $ocorrencia['oco_tipo'] = $ocoTipo;
-                        $ocorrencia['dados_json'] = $jsonEnc;
-                        if ($blocoReal) { $ocorrencia['bloco'] = $blocoReal; }
-                        if ($unidadeReal) { $ocorrencia['unidade'] = $unidadeReal; }
-                    } else {
-                        $stmtCheck = mysqli_prepare($link, "SELECT id FROM ocorrencias WHERE id = ? LIMIT 1");
-                        mysqli_stmt_bind_param($stmtCheck, "i", $realOcoId);
-                        mysqli_stmt_execute($stmtCheck);
-                        $resCheck = mysqli_stmt_get_result($stmtCheck);
-                        $rowCheck = mysqli_fetch_assoc($resCheck);
-                        mysqli_stmt_close($stmtCheck);
-
-                        if ($rowCheck) {
-                            $stmtUp = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), dados_json = ? WHERE id = ?");
-                            $blocoReal2 = ($bloco !== 'Z') ? $bloco : null;
-                            $unidadeReal2 = ($unidade !== '999') ? $unidade : null;
-                            mysqli_stmt_bind_param($stmtUp, "ssisssi", $realUuid, $realProtocolo, $ocoTipo, $blocoReal2, $unidadeReal2, $jsonEnc, $realOcoId);
-                            if (!mysqli_stmt_execute($stmtUp)) {
-                                $debug['error_log'][] = "Erro MySQL UPDATE (rowCheck): " . mysqli_stmt_error($stmtUp);
-                            }
-                            mysqli_stmt_close($stmtUp);
-                            $targetId = $realOcoId;
-                        } else {
-                            if ($realOcoId > 0) {
-                                $stmtIns = mysqli_prepare($link, "INSERT INTO ocorrencias (id, abertura, bloco, unidade, status, uuid_remoto, protocolo_vds, oco_tipo, dados_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-                                mysqli_stmt_bind_param($stmtIns, "issssssis", $realOcoId, $abertura, $bloco, $unidade, $status, $realUuid, $realProtocolo, $ocoTipo, $jsonEnc);
-                            } else {
-                                $stmtIns = mysqli_prepare($link, "INSERT INTO ocorrencias (abertura, bloco, unidade, status, uuid_remoto, protocolo_vds, oco_tipo, dados_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-                                mysqli_stmt_bind_param($stmtIns, "ssssssis", $abertura, $bloco, $unidade, $status, $realUuid, $realProtocolo, $ocoTipo, $jsonEnc);
-                            }
-                            if (!mysqli_stmt_execute($stmtIns)) {
-                                $debug['error_log'][] = "Erro MySQL INSERT ocorrencia: " . mysqli_stmt_error($stmtIns);
-                            }
-                            $targetId = ($realOcoId > 0) ? $realOcoId : mysqli_insert_id($link);
-                            mysqli_stmt_close($stmtIns);
-                        }
-
-                        $stmtFetch = mysqli_prepare($link, "SELECT * FROM ocorrencias WHERE id = ? LIMIT 1");
-                        mysqli_stmt_bind_param($stmtFetch, "i", $targetId);
-                        mysqli_stmt_execute($stmtFetch);
-                        $resFetch = mysqli_stmt_get_result($stmtFetch);
-                        $ocorrencia = mysqli_fetch_assoc($resFetch);
-                        mysqli_stmt_close($stmtFetch);
                     }
-                } else {
-                    $debug['error_log'][] = "API de busca de protocolo não retornou nenhum registro na chave 'regs'.";
                 }
             } else {
-                $debug['error_log'][] = "HTTP {$codeSearch} ao buscar protocolo na VDS.";
+                // Se for Protocolo (<= 7 dígitos), busca filtrando pelo parâmetro Protocolo
+                $urlSearch = VDS_BASE_URL . '/ocorrencia?page=1&limit=20&sortBy=dtExibicao&order=desc&Lida=9&Caixa=0&Protocolo=' . urlencode($protoSearch);
+                $debug['search_api_called'] = true;
+                $debug['search_url'] = $urlSearch;
+
+                $rProto = $execQuickCurl('/ocorrencia?page=1&limit=20&sortBy=dtExibicao&order=desc&Lida=9&Caixa=0&Protocolo=' . urlencode($protoSearch));
+                $debug['search_http_code'] = $rProto['code'];
+                $debug['search_raw_response'] = $rProto['raw'];
+                if ($rProto['err']) {
+                    $debug['error_log'][] = "Erro cURL na busca de protocolo: {$rProto['err']}";
+                }
+                if ($rProto['code'] === 401) {
+                    vds_mark_token_expired($token);
+                }
+
+                if ($rProto['code'] === 200 && is_array($rProto['json'])) {
+                    $regsSearch = $rProto['json']['regs'] ?? ($rProto['json']['items'] ?? []);
+                    $debug['search_regs_count'] = count($regsSearch);
+
+                    // Validação estrita: Percorre os registros e só aceita aquele que realmente bate com o protocolo buscado
+                    $protoLimpo = ltrim($protoSearch, '0');
+                    foreach ($regsSearch as $cand) {
+                        $candProto = trim((string)($cand['protocolo'] ?? ($cand['Protocolo'] ?? '')));
+                        $candProtoLimpo = ltrim($candProto, '0');
+                        $candId = (int)($cand['ocorrenciaId'] ?? ($cand['id'] ?? 0));
+
+                        if ($candProto === $protoSearch || ($protoLimpo !== '' && $candProtoLimpo === $protoLimpo) || $candId === (int)$protoSearch) {
+                            $item = $cand;
+                            break;
+                        }
+                    }
+
+                    if (!$item && !empty($regsSearch)) {
+                        $debug['error_log'][] = "Aviso: A API da VDS retornou " . count($regsSearch) . " ocorrência(s), mas nenhuma coincidiu com o protocolo buscado #{$protoSearch}. Descartado para evitar contaminação cruzada.";
+                    }
+                }
+            }
+
+            if (!empty($item)) {
+                $realOcoId = (int)($item['ocorrenciaId'] ?? ($item['id'] ?? 0));
+                $realProtocolo = $item['protocolo'] ?? $protoSearch;
+                $realUuid = $item['uuid'] ?? null;
+                
+                // Parsear bloco e unidade do campo 'cargo'
+                $bloco = null;
+                $unidade = null;
+                $cargoStr = $item['cargo'] ?? '';
+                if (preg_match('/Bl(?:oco|\.)\s*([A-Za-z0-9]+)\s*-\s*(\d+)/i', $cargoStr, $bu)) {
+                    $bloco = trim($bu[1]);
+                    $unidade = trim($bu[2]);
+                }
+                if (empty($bloco)) { $bloco = 'Z'; }
+                if (empty($unidade)) { $unidade = '999'; }
+
+                // Prioriza dthora (data real de abertura da VDS) em vez de dtExibicao (que é a última mensagem)
+                $rawDt = $item['dthora'] ?? ($item['dtini'] ?? ($item['dtExibicao'] ?? null));
+                if ($rawDt && preg_match('/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}:\d{2}:\d{2})/', $rawDt, $m)) {
+                    $abertura = "{$m[3]}-{$m[2]}-{$m[1]} {$m[4]}";
+                } elseif ($rawDt && preg_match('/^\d{4}-\d{2}-\d{2}/', $rawDt)) {
+                    $abertura = date('Y-m-d H:i:s', strtotime($rawDt));
+                } else {
+                    $abertura = date('Y-m-d H:i:s');
+                }
+
+                $ocoTipo = (int)($item['tipoId'] ?? ($item['tipo'] ?? 115));
+                $status = $item['statusNome'] ?? 'Aberto';
+                $jsonEnc = json_encode($item, JSON_UNESCAPED_UNICODE);
+
+                if ($ocorrencia) {
+                    // Atualizar dados remotos, data real de abertura e corrigir bloco/unidade se necessário
+                    $blocoReal = ($bloco !== 'Z') ? $bloco : null;
+                    $unidadeReal = ($unidade !== '999') ? $unidade : null;
+                    $stmtUp = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), dados_json = ?, abertura = ? WHERE id = ?");
+                    mysqli_stmt_bind_param($stmtUp, "ssissssi", $realUuid, $realProtocolo, $ocoTipo, $blocoReal, $unidadeReal, $jsonEnc, $abertura, $ocorrencia['id']);
+                    if (!mysqli_stmt_execute($stmtUp)) {
+                        $debug['error_log'][] = "Erro MySQL UPDATE: " . mysqli_stmt_error($stmtUp);
+                    }
+                    mysqli_stmt_close($stmtUp);
+
+                    $ocorrencia['uuid_remoto'] = $realUuid;
+                    $ocorrencia['protocolo_vds'] = $realProtocolo;
+                    $ocorrencia['oco_tipo'] = $ocoTipo;
+                    $ocorrencia['dados_json'] = $jsonEnc;
+                    $ocorrencia['abertura'] = $abertura;
+                    if ($blocoReal) { $ocorrencia['bloco'] = $blocoReal; }
+                    if ($unidadeReal) { $ocorrencia['unidade'] = $unidadeReal; }
+                } else {
+                    $stmtCheck = mysqli_prepare($link, "SELECT id FROM ocorrencias WHERE id = ? LIMIT 1");
+                    mysqli_stmt_bind_param($stmtCheck, "i", $realOcoId);
+                    mysqli_stmt_execute($stmtCheck);
+                    $resCheck = mysqli_stmt_get_result($stmtCheck);
+                    $rowCheck = mysqli_fetch_assoc($resCheck);
+                    mysqli_stmt_close($stmtCheck);
+
+                    if ($rowCheck) {
+                        $stmtUp = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), dados_json = ?, abertura = ? WHERE id = ?");
+                        $blocoReal2 = ($bloco !== 'Z') ? $bloco : null;
+                        $unidadeReal2 = ($unidade !== '999') ? $unidade : null;
+                        mysqli_stmt_bind_param($stmtUp, "ssissssi", $realUuid, $realProtocolo, $ocoTipo, $blocoReal2, $unidadeReal2, $jsonEnc, $abertura, $realOcoId);
+                        if (!mysqli_stmt_execute($stmtUp)) {
+                            $debug['error_log'][] = "Erro MySQL UPDATE (rowCheck): " . mysqli_stmt_error($stmtUp);
+                        }
+                        mysqli_stmt_close($stmtUp);
+                        $targetId = $realOcoId;
+                    } else {
+                        if ($realOcoId > 0) {
+                            $stmtIns = mysqli_prepare($link, "INSERT INTO ocorrencias (id, abertura, bloco, unidade, status, uuid_remoto, protocolo_vds, oco_tipo, dados_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                            mysqli_stmt_bind_param($stmtIns, "issssssis", $realOcoId, $abertura, $bloco, $unidade, $status, $realUuid, $realProtocolo, $ocoTipo, $jsonEnc);
+                        } else {
+                            $stmtIns = mysqli_prepare($link, "INSERT INTO ocorrencias (abertura, bloco, unidade, status, uuid_remoto, protocolo_vds, oco_tipo, dados_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                            mysqli_stmt_bind_param($stmtIns, "ssssssis", $abertura, $bloco, $unidade, $status, $realUuid, $realProtocolo, $ocoTipo, $jsonEnc);
+                        }
+                        if (!mysqli_stmt_execute($stmtIns)) {
+                            $debug['error_log'][] = "Erro MySQL INSERT ocorrencia: " . mysqli_stmt_error($stmtIns);
+                        }
+                        $targetId = ($realOcoId > 0) ? $realOcoId : mysqli_insert_id($link);
+                        mysqli_stmt_close($stmtIns);
+                    }
+
+                    $stmtFetch = mysqli_prepare($link, "SELECT * FROM ocorrencias WHERE id = ? LIMIT 1");
+                    mysqli_stmt_bind_param($stmtFetch, "i", $targetId);
+                    mysqli_stmt_execute($stmtFetch);
+                    $resFetch = mysqli_stmt_get_result($stmtFetch);
+                    $ocorrencia = mysqli_fetch_assoc($resFetch);
+                    mysqli_stmt_close($stmtFetch);
+                }
+            } else {
+                $debug['error_log'][] = "Identificador '{$protoSearch}' não localizado com correspondência exata na VDS.";
             }
         }
     }
@@ -474,19 +535,44 @@ function vds_get_ocorrencia_detalhe($ocorrenciaId, $usuarioIdConselho = null) {
 
     $delays = vds_calcular_delays_ocorrencia($ocorrencia, $eventosParaDelay, $notasInternas);
 
-    // Persistir timestamp da última interação no banco para manter paridade na listagem analítica
-    if (!empty($delays['ts_ultima_interacao']) && $delays['ts_ultima_interacao'] > 0 && !empty($ocorrencia['id'])) {
-        $dataUltimaMsgStr = date('Y-m-d H:i:s', $delays['ts_ultima_interacao']);
-        if (($ocorrencia['data_ultima_mensagem'] ?? '') !== $dataUltimaMsgStr) {
+    // Persistir timestamp da última interação e auto-curar abertura no banco para manter paridade na listagem analítica
+    if (!empty($ocorrencia['id'])) {
+        $fieldsSync = [];
+        $paramsSync = [];
+        $typesSync = '';
+
+        if (!empty($delays['ts_ultima_interacao']) && $delays['ts_ultima_interacao'] > 0) {
+            $dataUltimaMsgStr = date('Y-m-d H:i:s', $delays['ts_ultima_interacao']);
+            if (($ocorrencia['data_ultima_mensagem'] ?? '') !== $dataUltimaMsgStr) {
+                $fieldsSync[] = "data_ultima_mensagem = ?";
+                $paramsSync[] = $dataUltimaMsgStr;
+                $typesSync .= 's';
+                $ocorrencia['data_ultima_mensagem'] = $dataUltimaMsgStr;
+            }
+        }
+
+        if (!empty($delays['ts_abertura']) && $delays['ts_abertura'] > 0) {
+            $dataAberturaRealStr = date('Y-m-d H:i:s', $delays['ts_abertura']);
+            if (($ocorrencia['abertura'] ?? '') !== $dataAberturaRealStr) {
+                $fieldsSync[] = "abertura = ?";
+                $paramsSync[] = $dataAberturaRealStr;
+                $typesSync .= 's';
+                $ocorrencia['abertura'] = $dataAberturaRealStr;
+            }
+        }
+
+        if (!empty($fieldsSync)) {
             $linkSync = DBConnect();
-            $stmtUpMsg = mysqli_prepare($linkSync, "UPDATE ocorrencias SET data_ultima_mensagem = ? WHERE id = ?");
-            if ($stmtUpMsg) {
-                mysqli_stmt_bind_param($stmtUpMsg, "si", $dataUltimaMsgStr, $ocorrencia['id']);
-                mysqli_stmt_execute($stmtUpMsg);
-                mysqli_stmt_close($stmtUpMsg);
+            $paramsSync[] = $ocorrencia['id'];
+            $typesSync .= 'i';
+            $sqlSync = "UPDATE ocorrencias SET " . implode(', ', $fieldsSync) . " WHERE id = ?";
+            $stmtSync = mysqli_prepare($linkSync, $sqlSync);
+            if ($stmtSync) {
+                mysqli_stmt_bind_param($stmtSync, $typesSync, ...$paramsSync);
+                mysqli_stmt_execute($stmtSync);
+                mysqli_stmt_close($stmtSync);
             }
             DBClose($linkSync);
-            $ocorrencia['data_ultima_mensagem'] = $dataUltimaMsgStr;
         }
     }
 
@@ -927,7 +1013,8 @@ function vds_persist_item_local($item, $linkParam = null) {
     if (empty($bloco)) { $bloco = 'Z'; }
     if (empty($unidade)) { $unidade = '999'; }
 
-    $rawDt = $item['dtExibicao'] ?? ($item['dthora'] ?? ($item['abertura'] ?? null));
+    // Prioriza dthora (data real de criação na VDS) em vez de dtExibicao (que é a última mensagem)
+    $rawDt = $item['dthora'] ?? ($item['dtini'] ?? ($item['dtExibicao'] ?? ($item['abertura'] ?? null)));
     if ($rawDt && preg_match('/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}:\d{2}:\d{2})/', $rawDt, $m)) {
         $abertura = "{$m[3]}-{$m[2]}-{$m[1]} {$m[4]}";
     } elseif ($rawDt && preg_match('/^\d{4}-\d{2}-\d{2}/', $rawDt)) {
@@ -965,8 +1052,8 @@ function vds_persist_item_local($item, $linkParam = null) {
         if ($rowFind) {
             $blocoReal = ($bloco !== 'Z') ? $bloco : null;
             $unidadeReal = ($unidade !== '999') ? $unidade : null;
-            $stmtUp = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), status = ?, dados_json = ?, data_ultima_mensagem = IFNULL(?, data_ultima_mensagem) WHERE id = ?");
-            mysqli_stmt_bind_param($stmtUp, "ssisssssi", $uuidStr, $protoStr, $ocoTipo, $blocoReal, $unidadeReal, $status, $jsonEncoded, $dtUltimaMsgSql, $rowFind['id']);
+            $stmtUp = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), status = ?, dados_json = ?, data_ultima_mensagem = IFNULL(?, data_ultima_mensagem), abertura = ? WHERE id = ?");
+            mysqli_stmt_bind_param($stmtUp, "ssissssssi", $uuidStr, $protoStr, $ocoTipo, $blocoReal, $unidadeReal, $status, $jsonEncoded, $dtUltimaMsgSql, $abertura, $rowFind['id']);
             mysqli_stmt_execute($stmtUp);
             mysqli_stmt_close($stmtUp);
             $localId = $rowFind['id'];
@@ -1047,18 +1134,45 @@ function vds_calcular_delays_ocorrencia($local, $eventosRemotos = [], $notasInte
 
     // 1. Timestamp de Abertura
     $tsAbertura = null;
-    if (!empty($local['abertura'])) {
+    $dadosJson = !empty($local['dados_json']) ? (is_array($local['dados_json']) ? $local['dados_json'] : json_decode($local['dados_json'], true)) : [];
+
+    // Prioridade 1: dthora ou dtini da VDS (data e hora real de abertura oficial do chamado na API)
+    if (!empty($dadosJson['dthora'])) {
+        $tsAbertura = vds_parse_datetime_to_timestamp($dadosJson['dthora']);
+    } elseif (!empty($dadosJson['dtini'])) {
+        $tsAbertura = vds_parse_datetime_to_timestamp($dadosJson['dtini']);
+    }
+
+    // Prioridade 2: Coluna abertura do banco local (caso não haja dthora no JSON ou em registros puramente locais)
+    if (!$tsAbertura && !empty($local['abertura'])) {
         $tsAbertura = vds_parse_datetime_to_timestamp($local['abertura']);
     }
 
-    $dadosJson = !empty($local['dados_json']) ? (is_array($local['dados_json']) ? $local['dados_json'] : json_decode($local['dados_json'], true)) : [];
-
+    // Fallbacks secundários do JSON
     if (!$tsAbertura && !empty($dadosJson['abertura'])) {
         $tsAbertura = vds_parse_datetime_to_timestamp($dadosJson['abertura']);
     }
     if (!$tsAbertura && !empty($dadosJson['dtExibicao'])) {
         $tsAbertura = vds_parse_datetime_to_timestamp($dadosJson['dtExibicao']);
     }
+
+    // Validação com eventos remotos (a abertura real nunca pode ser posterior ao evento mais antigo do chamado)
+    if (!empty($eventosRemotos) && is_array($eventosRemotos)) {
+        $tsPrimeiroEvento = null;
+        foreach ($eventosRemotos as $ev) {
+            $dtEv = $ev['dtHora'] ?? ($ev['dthora'] ?? ($ev['data'] ?? ($ev['dtExibicao'] ?? null)));
+            if ($dtEv) {
+                $tsEv = vds_parse_datetime_to_timestamp($dtEv);
+                if ($tsEv && ($tsPrimeiroEvento === null || $tsEv < $tsPrimeiroEvento)) {
+                    $tsPrimeiroEvento = $tsEv;
+                }
+            }
+        }
+        if ($tsPrimeiroEvento && (!$tsAbertura || $tsAbertura > $tsPrimeiroEvento)) {
+            $tsAbertura = $tsPrimeiroEvento;
+        }
+    }
+
     if (!$tsAbertura) {
         $tsAbertura = $now;
     }
@@ -1979,7 +2093,10 @@ function vds_atualizar_ocorrencia_por_protocolo($protocoloOuId, $usuarioIdConsel
         // Tentativa 1: Detalhe direto pelo ID no path: GET /ocorrencia/{id}
         $r1 = $execCurlVds('/ocorrencia/' . urlencode($protoSearch));
         if ($r1['code'] === 200 && is_array($r1['json']) && (!empty($r1['json']['uuid']) || !empty($r1['json']['protocolo']))) {
-            $item = $r1['json'];
+            $candId = (int)($r1['json']['ocorrenciaId'] ?? ($r1['json']['id'] ?? 0));
+            if ($candId === (int)$protoSearch || !empty($r1['json']['uuid'])) {
+                $item = $r1['json'];
+            }
         }
 
         // Tentativa 2: Busca por query param Id= na lista: GET /ocorrencia?Id={id}
@@ -1987,8 +2104,12 @@ function vds_atualizar_ocorrencia_por_protocolo($protocoloOuId, $usuarioIdConsel
             $r2 = $execCurlVds('/ocorrencia?page=1&limit=5&sortBy=dtExibicao&order=desc&Lida=9&Caixa=0&Id=' . urlencode($protoSearch));
             if ($r2['code'] === 200 && is_array($r2['json'])) {
                 $regs = $r2['json']['regs'] ?? ($r2['json']['items'] ?? []);
-                if (!empty($regs[0])) {
-                    $item = $regs[0];
+                foreach ($regs as $cand) {
+                    $candId = (int)($cand['ocorrenciaId'] ?? ($cand['id'] ?? 0));
+                    if ($candId === (int)$protoSearch) {
+                        $item = $cand;
+                        break;
+                    }
                 }
             }
         }
@@ -1998,8 +2119,12 @@ function vds_atualizar_ocorrencia_por_protocolo($protocoloOuId, $usuarioIdConsel
             $r3 = $execCurlVds('/ocorrencia?page=1&limit=5&sortBy=dtExibicao&order=desc&Lida=9&Caixa=0&ocorrenciaId=' . urlencode($protoSearch));
             if ($r3['code'] === 200 && is_array($r3['json'])) {
                 $regs = $r3['json']['regs'] ?? ($r3['json']['items'] ?? []);
-                if (!empty($regs[0])) {
-                    $item = $regs[0];
+                foreach ($regs as $cand) {
+                    $candId = (int)($cand['ocorrenciaId'] ?? ($cand['id'] ?? 0));
+                    if ($candId === (int)$protoSearch) {
+                        $item = $cand;
+                        break;
+                    }
                 }
             }
         }
@@ -2015,8 +2140,16 @@ function vds_atualizar_ocorrencia_por_protocolo($protocoloOuId, $usuarioIdConsel
         }
         if ($rProto['code'] === 200 && is_array($rProto['json'])) {
             $regs = $rProto['json']['regs'] ?? ($rProto['json']['items'] ?? []);
-            if (!empty($regs[0])) {
-                $item = $regs[0];
+            $protoLimpo = ltrim($protoSearch, '0');
+            foreach ($regs as $cand) {
+                $candProto = trim((string)($cand['protocolo'] ?? ($cand['Protocolo'] ?? '')));
+                $candProtoLimpo = ltrim($candProto, '0');
+                $candId = (int)($cand['ocorrenciaId'] ?? ($cand['id'] ?? 0));
+
+                if ($candProto === $protoSearch || ($protoLimpo !== '' && $candProtoLimpo === $protoLimpo) || ($isLargeId && $candId === (int)$protoSearch)) {
+                    $item = $cand;
+                    break;
+                }
             }
         } else {
             $ultimoErro = $rProto['err'] ?: "HTTP {$rProto['code']}";
@@ -2058,7 +2191,8 @@ function vds_atualizar_ocorrencia_por_protocolo($protocoloOuId, $usuarioIdConsel
     if (empty($bloco)) { $bloco = 'Z'; }
     if (empty($unidade)) { $unidade = '999'; }
 
-    $rawDt = $item['dtExibicao'] ?? ($item['dthora'] ?? ($item['abertura'] ?? null));
+    // Prioriza dthora (data real de criação na VDS) em vez de dtExibicao (que é a última mensagem)
+    $rawDt = $item['dthora'] ?? ($item['dtini'] ?? ($item['dtExibicao'] ?? ($item['abertura'] ?? null)));
     if ($rawDt && preg_match('/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}:\d{2}:\d{2})/', $rawDt, $m)) {
         $abertura = "{$m[3]}-{$m[2]}-{$m[1]} {$m[4]}";
     } elseif ($rawDt && preg_match('/^\d{4}-\d{2}-\d{2}/', $rawDt)) {
@@ -2083,17 +2217,17 @@ function vds_atualizar_ocorrencia_por_protocolo($protocoloOuId, $usuarioIdConsel
     $blocoReal = ($bloco !== 'Z') ? $bloco : null;
     $unidadeReal = ($unidade !== '999') ? $unidade : null;
 
-    $stmtUp = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), status = ?, dados_json = ?, data_ultima_mensagem = IFNULL(?, data_ultima_mensagem) WHERE id = ? OR protocolo_vds = ?");
+    $stmtUp = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), status = ?, dados_json = ?, data_ultima_mensagem = IFNULL(?, data_ultima_mensagem), abertura = ? WHERE id = ? OR protocolo_vds = ?");
     $targetId = is_numeric($protoSearch) ? (int)$protoSearch : $realOcoId;
-    mysqli_stmt_bind_param($stmtUp, "ssisssssis", $realUuid, $realProtocolo, $ocoTipo, $blocoReal, $unidadeReal, $status, $jsonEnc, $dtUltimaMsgSql, $targetId, $protoSearch);
+    mysqli_stmt_bind_param($stmtUp, "ssissssssis", $realUuid, $realProtocolo, $ocoTipo, $blocoReal, $unidadeReal, $status, $jsonEnc, $dtUltimaMsgSql, $abertura, $targetId, $protoSearch);
     $ok = mysqli_stmt_execute($stmtUp);
     $rowsAffected = mysqli_stmt_affected_rows($stmtUp);
     mysqli_stmt_close($stmtUp);
 
     // Se não havia o registro com id ou protocolo_vds, tenta atualizar pelo id retornado pela VDS
     if ($rowsAffected === 0 && $realOcoId > 0 && $realOcoId !== $targetId) {
-        $stmtUp2 = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), status = ?, dados_json = ?, data_ultima_mensagem = IFNULL(?, data_ultima_mensagem) WHERE id = ?");
-        mysqli_stmt_bind_param($stmtUp2, "ssisssssi", $realUuid, $realProtocolo, $ocoTipo, $blocoReal, $unidadeReal, $status, $jsonEnc, $dtUltimaMsgSql, $realOcoId);
+        $stmtUp2 = mysqli_prepare($link, "UPDATE ocorrencias SET uuid_remoto = ?, protocolo_vds = ?, oco_tipo = ?, bloco = IFNULL(?, bloco), unidade = IFNULL(?, unidade), status = ?, dados_json = ?, data_ultima_mensagem = IFNULL(?, data_ultima_mensagem), abertura = ? WHERE id = ?");
+        mysqli_stmt_bind_param($stmtUp2, "ssissssssi", $realUuid, $realProtocolo, $ocoTipo, $blocoReal, $unidadeReal, $status, $jsonEnc, $dtUltimaMsgSql, $abertura, $realOcoId);
         mysqli_stmt_execute($stmtUp2);
         mysqli_stmt_close($stmtUp2);
     }
