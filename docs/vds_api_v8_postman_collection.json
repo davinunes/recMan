@@ -2742,6 +2742,104 @@
             "description": "### Retorna lista paginada de obras\n\n"
           },
           "response": []
+        },
+        {
+          "name": "4.6 Detalhe do Morador (cadastro/PII)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{bearerToken}}" },
+              { "key": "Origin", "value": "{{origin}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/morador/{{moradorUuid}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["morador", "{{moradorUuid}}"]
+            },
+            "description": "### Cadastro completo de UM morador\n\nRetorna `unidade{uuid,nome,inadimplente,bloco}`, `tipo`, `pessoa{uuid,nome,foto,dtNasc,cpf,rg,...}`, `endereco`, `contato`, `registradoPor`, `status`, `dthora`.\n\n**Atenção:** contém PII (CPF/RG/e-mail/telefone). `pessoa.uuid` é diferente de `morador.uuid`."
+          },
+          "response": []
+        },
+        {
+          "name": "4.7 Ficha do Registro (APARTAMENTO, MORADOR, PET, GARAGEM, AUTOMOVEL, SINDICO)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{bearerToken}}" },
+              { "key": "Origin", "value": "{{origin}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/ficha/APARTAMENTO/{{unidadeUuid}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["ficha", "APARTAMENTO", "{{unidadeUuid}}"]
+            },
+            "description": "### Ficha consolidada (visão relacional da unidade)\n\nPath: `/ficha/{TIPO}/{uuid}`. `TIPO` confirmado: `APARTAMENTO`, `MORADOR`, `PET`, `GARAGEM`, `AUTOMOVEL`, `SINDICO`.\n\n- `registros[]`: unidade + garagens + moradores + pets + automóveis (idêntico entre tipos; no `SINDICO` retorna a equipe de gestão).\n- `atestadoSaude`: apenas boolean (por pessoa, `true` visto no foco MORADOR).\n- `acoes{interagir[],configurar[]}`: ações de UI permitidas, variam por tipo.\n- Raiz = registro focal.\n- **Não** traz inadimplência, CPF/RG/contato nem metadados de veículo (status, dthora, proprietário)."
+          },
+          "response": []
+        },
+        {
+          "name": "4.8 Listar Tipos de Morador (legado)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{bearerToken}}" },
+              { "key": "Origin", "value": "{{origin}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/morador_tipo/legado?moradorGrupo=1&moradorTipoAtual=&nivel=30&moradorTipo=110",
+              "host": ["{{baseUrl}}"],
+              "path": ["morador_tipo", "legado"],
+              "query": [
+                { "key": "moradorGrupo", "value": "1" },
+                { "key": "moradorTipoAtual", "value": "" },
+                { "key": "nivel", "value": "30" },
+                { "key": "moradorTipo", "value": "110" }
+              ]
+            },
+            "description": "### Tipos de morador atribuíveis\n\nArray `{nome, tipo(int), uuid}`. Ex.: Proprietário=1, Inquilino=2, Dependente=3, Colaborador=4, Família=8, Cônjuge=9, Imobiliária=167, Ocupante=168, Procurador=174."
+          },
+          "response": []
+        },
+        {
+          "name": "4.9 Listar Credenciais de Acesso da Unidade",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{bearerToken}}" },
+              { "key": "Origin", "value": "{{origin}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credencial_acesso?Unidade.Uuid={{unidadeUuid}}&OrdemLegado=true&ComSerial=true&page=1&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["credencial_acesso"],
+              "query": [
+                { "key": "Unidade.Uuid", "value": "{{unidadeUuid}}" },
+                { "key": "OrdemLegado", "value": "true" },
+                { "key": "ComSerial", "value": "true" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" }
+              ]
+            },
+            "description": "### Credenciais (facial, cartão, QR Code, veículo) da unidade\n\nCampos: `uuid, identificador, nome, tipo{nome}, grupo, ativo, usuarioControlId, serial, placa, foto, dthora, dtUltimoAcesso, dtFim, cadastradoPor, moradorTipo, unidade, morador{uuid}`.\n\n**Script Tests (opcional):** salve `jsonData[0].uuid` em `credencialUuid`."
+          },
+          "response": []
+        },
+        {
+          "name": "4.10 Histórico de Cadastro da Credencial nos Equipamentos",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{bearerToken}}" },
+              { "key": "Origin", "value": "{{origin}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/credencial_acesso/{{credencialUuid}}/historico_cadastro",
+              "host": ["{{baseUrl}}"],
+              "path": ["credencial_acesso", "{{credencialUuid}}", "historico_cadastro"]
+            },
+            "description": "### Sincronização da credencial nas catracas/leitores\n\nArray `{uuid, modulo{nome,ip,tipo}, operacao, status, numeroTentativas, dthora, dtUpdate}`."
+          },
+          "response": []
         }
       ]
     },
@@ -3533,6 +3631,10 @@
     },
     {
       "key": "veiculoUuid",
+      "value": ""
+    },
+    {
+      "key": "credencialUuid",
       "value": ""
     },
     {
