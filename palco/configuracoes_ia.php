@@ -36,6 +36,9 @@ require_once "classes/repositorio.php";
                                     <option value="gemini-2.5-flash-lite" <?php echo ($geminiModel === 'gemini-2.5-flash-lite') ? 'selected' : ''; ?>>Gemini 2.5 Flash-Lite (Econômico)</option>
                                     <option value="gemini-flash-latest" <?php echo ($geminiModel === 'gemini-flash-latest') ? 'selected' : ''; ?>>Gemini Flash Latest (Estável)</option>
                                     <option value="gemini-3.5-flash" <?php echo ($geminiModel === 'gemini-3.5-flash') ? 'selected' : ''; ?>>Gemini 3.5 Flash (Nova Geração)</option>
+                                    <?php if (!in_array($geminiModel, ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-3.5-flash'], true)): $mEsc = htmlspecialchars($geminiModel, ENT_QUOTES, 'UTF-8'); ?>
+                                    <option value="<?php echo $mEsc; ?>" selected><?php echo $mEsc; ?> (salvo)</option>
+                                    <?php endif; ?>
                                 </select>
                                 <label for="geminiModelInput">Modelo do Gemini</label>
                                 <span class="helper-text">Fallback automático para 2.5 Flash-Lite em caso de instabilidade</span>
