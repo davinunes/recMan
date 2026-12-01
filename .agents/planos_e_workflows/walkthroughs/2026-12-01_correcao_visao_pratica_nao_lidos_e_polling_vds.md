@@ -30,7 +30,8 @@
 
 3. **[livroDeOcorrencias.php](file:///d:/dev/github/recMan/livroDeOcorrencias.php)**
    - Carga inicial SSR em `visao=pratico` atualizada para `20` itens (`order=desc`), seguida do carregamento progressivo das demais páginas com até 3 retentativas automáticas em caso de lentidão da VDS.
-   - **Restaurado o polling recorrente de 60 segundos (`verificarNovosPratico60s`)** em `vds_sync_async.php?mode=poll&page=1&limit=20`: novos chamados não lidos entram automaticamente no topo da categoria correspondente com Toast informativo e atualização do horário `Sync: HH:MM:SS` na barra de diagnóstico.
+   - **Restaurado o polling recorrente de 60 segundos (`verificarNovosPratico60s`)** em `vds_sync_async.php?mode=poll&page=1&limit=20` (com disparo imediato via `visibilitychange` ao voltar para a aba após 1 min): novos chamados não lidos entram automaticamente no topo da categoria correspondente com Toast informativo, badge visual `Auto 1m` no cabeçalho da lista e atualização do horário `Sync: HH:MM:SS`.
+   - **Contadores imunes a grupos recolhidos:** trocado `.item-oco:visible` por classes explícitas (`.oco-removido-lido` e `.oco-oculto-filtro`), evitando que categorias colapsadas no `localStorage` ou a visualização mobile zerem os badges de contagem.
 
 ---
 
