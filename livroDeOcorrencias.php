@@ -932,7 +932,7 @@ if ($visao === 'pratico') {
         $msgType = "warning";
         $ocorrencias = [];
     } else {
-        $resPratico = vds_get_ocorrencias_pratico($usuarioIdConselho, 10, 1);
+        $resPratico = vds_get_ocorrencias_pratico($usuarioIdConselho, 20, 1);
         $debugPratico = $resPratico['debug'] ?? [];
         $totalRegsPratico = (int)($resPratico['totalRegs'] ?? 0);
         $hasMorePratico = !empty($resPratico['hasMore']);
@@ -1321,10 +1321,11 @@ if (!empty($detalheSel['local']['id']) && !empty($detalheSel['delays'])) {
             <div style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="$('#vds-debug-details').slideToggle(150);">
                 <span>
                     <strong><i class="material-icons tiny" style="vertical-align:middle; color:#0d6efd;">bug_report</i> DIAGNÓSTICO VDS (PRÁTICO):</strong>
-                    HTTP <?= htmlspecialchars($debugPratico['http_code'] ?? 'N/A') ?> |
-                    Total Regs: <?= (int)($totalRegsPratico ?? 0) ?> |
-                    Carregados (Pág 1): <?= count($ocorrencias) ?> |
-                    Ultra-Login: <?= !empty($debugPratico['token_found']) ? 'SIM (Ativo)' : 'NÃO (Ausente)' ?>
+                    HTTP <span id="dbg-pratico-http"><?= htmlspecialchars($debugPratico['http_code'] ?? 'N/A') ?></span> |
+                    Total Regs: <span id="dbg-pratico-total-regs"><?= (int)($totalRegsPratico ?? 0) ?></span> |
+                    Carregados: <span id="dbg-pratico-loaded"><?= count($ocorrencias) ?></span> |
+                    Ultra-Login: <?= !empty($debugPratico['token_found']) ? 'SIM (Ativo)' : 'NÃO (Ausente)' ?> |
+                    Sync: <span id="dbg-pratico-last-sync"><?= date('H:i:s') ?></span>
                 </span>
                 <i class="material-icons tiny">expand_more</i>
             </div>
@@ -1360,7 +1361,7 @@ if (!empty($detalheSel['local']['id']) && !empty($detalheSel['delays'])) {
         </div>
 
         <?php if (empty($ocorrencias)): ?>
-            <div style="padding: 25px 15px; text-align: center; color: #888; font-size:0.9rem;">
+            <div id="sidebar-empty-placeholder" style="padding: 25px 15px; text-align: center; color: #888; font-size:0.9rem;">
                 <?php if ($visao === 'pratico' && !$hasUltraLogin): ?>
                     <i class="material-icons medium" style="color:#d84315;">vpn_key</i><br>
                     <strong style="color:#d84315;">Ultra-Login Necessário</strong><br>
@@ -1764,20 +1765,72 @@ document.addEventListener('DOMContentLoaded', function() {
         $('#cnt-visivel-ocorrencias').text(visiveisTotais);
     });
 
-    // Carregamento Progressivo via AJAX da API VDS (Páginas 2, 3, etc.)
+    // Carregamento Progressivo via AJAX da API VDS (Páginas 2, 3, etc.) + Polling Automático (60s)
     const mapaCoresTipoJS = <?= json_encode($mapaCoresTipo, JSON_UNESCAPED_UNICODE) ?>;
     const visaoJS = <?= json_encode($visao) ?>;
+    const hasUltraLoginJS = <?= $hasUltraLogin ? 'true' : 'false' ?>;
     let selectedOcorrenciaId = <?= json_encode(!empty($selId) ? (int)$selId : null) ?>;
     let vdsCurrentPage = 1;
+    let vdsPageRetries = 0;
     let vdsHasMore = <?= !empty($hasMorePratico) ? 'true' : 'false' ?>;
     let vdsIsLoadingPage = false;
+    let vdsIsPolling = false;
     const isVisaoPratico = <?= ($visao === 'pratico') ? 'true' : 'false' ?>;
 
-    function injetarNovosItensDOM(items) {
-        if (!items || !items.length) return;
+    function buildDelayBadgeHtml(delays) {
+        if (!delays) {
+            return `<span class="badge-delay-sidebar" style="display:none;"></span>`;
+        }
+        if (delays.is_resolvido) {
+            return `<span class="badge-delay-sidebar" style="font-size:0.7rem; color:#2e7d32; background:#e8f5e9; padding:1px 5px; border-radius:4px; font-weight:600;" title="Tempo total: ${delays.texto_resolucao || ''}">🏁 ${delays.dias_resolucao}d</span>`;
+        }
+        return `<span class="badge-delay-sidebar" style="font-size:0.7rem; color:${delays.cor_interacao}; background:${delays.bg_interacao}; padding:1px 5px; border-radius:4px; font-weight:600;" title="${delays.texto_abertura} • ${delays.texto_interacao}">⏱️ ${delays.dias_abertura}d • 💬 ${delays.dias_ultima_interacao}d</span>`;
+    }
 
-        items.forEach(function(oco) {
-            if ($('#item-oco-' + oco.id).length > 0) return;
+    function atualizarContadoresSidebar() {
+        $('.grupo-oco-wrapper').each(function() {
+            const visiveisGrupo = $(this).find('.item-oco:visible').length;
+            $(this).find('.cnt-grupo-badge').text(visiveisGrupo);
+            if (visiveisGrupo > 0) {
+                $(this).show();
+            }
+        });
+        const totalVisiveis = $('.item-oco:visible').length;
+        $('#cnt-visivel-ocorrencias').text(totalVisiveis);
+        $('#dbg-pratico-loaded').text($('.item-oco').length);
+    }
+
+    function injetarNovosItensDOM(items, options) {
+        if (!items || !items.length) return 0;
+        const opts = options || {};
+        const prepend = !!opts.prepend;
+        let novosCount = 0;
+
+        // Se for prepend (polling de novos onde items vem do mais recente pro mais antigo),
+        // iterar de trás pra frente mantém o item #0 no topo absoluto do grupo.
+        const listaIteracao = prepend ? items.slice().reverse() : items;
+
+        listaIteracao.forEach(function(oco) {
+            const $existente = $('#item-oco-' + oco.id);
+            if ($existente.length > 0) {
+                // Se estava oculto (marcado como lido anteriormente) e voltou na lista Lida=0 (nova resposta no VDS), reexibir!
+                if (prepend && !$existente.is(':visible')) {
+                    $existente.fadeIn(250);
+                    if (oco.delays) {
+                        $existente.find('.badge-delay-sidebar').replaceWith(buildDelayBadgeHtml(oco.delays));
+                    }
+                    const $grpBody = $existente.closest('.grupo-oco-body');
+                    if ($grpBody.length) {
+                        $grpBody.prepend($existente);
+                    }
+                    novosCount++;
+                } else if (oco.delays) {
+                    $existente.find('.badge-delay-sidebar').replaceWith(buildDelayBadgeHtml(oco.delays));
+                }
+                return;
+            }
+
+            $('#sidebar-empty-placeholder').remove();
 
             const tId = parseInt(oco.oco_tipo || 115);
             const infoTipo = mapaCoresTipoJS[tId] || { nome: 'Outros / Diversos', bg: '#6c757d', color: '#ffffff' };
@@ -1810,20 +1863,16 @@ document.addEventListener('DOMContentLoaded', function() {
             const resolvidoColor = oco.resolvido ? '#28a745' : '#dc3545';
             const protText = oco.protocolo_vds || oco.id;
             const isAuditoria = parseInt(oco.auditoria || 0) === 1;
+            const hasDup = !!oco.has_dup;
+            const dupTitle = oco.eh_duplicada ? 'Chamado marcado como duplicidade' : 'Chamado possui duplicidade vinculada';
             const searchAuditoria = isAuditoria ? ' auditoria pendente' : '';
-            const searchStr = `${oco.bloco} ${oco.unidade} ${protText} ${oco.responsabilidade || ''}${searchAuditoria}`.toLowerCase();
+            const searchDup = hasDup ? ' duplicada duplicidade' : '';
+            const searchStr = `${oco.bloco} ${oco.unidade} ${protText} ${oco.responsabilidade || ''}${searchAuditoria}${searchDup}`.toLowerCase();
             const isItemSel = (selectedOcorrenciaId && parseInt(selectedOcorrenciaId) === parseInt(oco.id));
-
-            let delayBadgeHtml = '';
-            if (oco.delays) {
-                if (oco.delays.is_resolvido) {
-                    delayBadgeHtml = `<span class="badge-delay-sidebar" style="font-size:0.7rem; color:#2e7d32; background:#e8f5e9; padding:1px 5px; border-radius:4px; font-weight:600;" title="Tempo total: ${oco.delays.texto_resolucao || ''}">🏁 ${oco.delays.dias_resolucao}d</span>`;
-                } else {
-                    delayBadgeHtml = `<span class="badge-delay-sidebar" style="font-size:0.7rem; color:${oco.delays.cor_interacao}; background:${oco.delays.bg_interacao}; padding:1px 5px; border-radius:4px; font-weight:600;" title="${oco.delays.texto_abertura} • ${oco.delays.texto_interacao}">⏱️ ${oco.delays.dias_abertura}d • 💬 ${oco.delays.dias_ultima_interacao}d</span>`;
-                }
-            } else {
-                delayBadgeHtml = `<span class="badge-delay-sidebar" style="display:none;"></span>`;
-            }
+            const delayBadgeHtml = buildDelayBadgeHtml(oco.delays);
+            const dupBadgeHtml = hasDup
+                ? `<span class="badge-dup-sidebar" style="background:#fff3e0; color:#e65100; font-size:0.7rem; font-weight:700; padding:1px 5px; border-radius:3px; border:1px solid #ffe0b2;" title="${dupTitle}">🔗 DUP</span>`
+                : '';
 
             const itemHtml = `
                 <div class="item-oco ${isItemSel ? 'active' : ''}" id="item-oco-${oco.id}" data-id="${oco.id}" data-search="${searchStr}" onclick="selecionarOcorrencia(${oco.id}, this, event)">
@@ -1832,6 +1881,7 @@ document.addEventListener('DOMContentLoaded', function() {
                             ${infoTipo.nome}
                         </span>
                         <div style="display:flex; align-items:center; gap:4px;">
+                            ${dupBadgeHtml}
                             <span class="badge-auditoria-sidebar" style="display:${isAuditoria ? 'inline-block' : 'none'}; background:#fff3cd; color:#856404; font-size:0.7rem; font-weight:700; padding:1px 5px; border-radius:3px; border:1px solid #ffeeba;" title="Chamado sob Auditoria / Pendência">
                                 🔍 AUDITORIA
                             </span>
@@ -1857,50 +1907,125 @@ document.addEventListener('DOMContentLoaded', function() {
                 </div>
             `;
 
-            $groupWrapper.find('.grupo-oco-body').append(itemHtml);
-
-            const currentCnt = parseInt($groupWrapper.find('.cnt-grupo-badge').text()) || 0;
-            $groupWrapper.find('.cnt-grupo-badge').text(currentCnt + 1);
+            if (prepend) {
+                $groupWrapper.find('.grupo-oco-body').prepend(itemHtml);
+            } else {
+                $groupWrapper.find('.grupo-oco-body').append(itemHtml);
+            }
+            novosCount++;
         });
 
-        const totalCount = $('.item-oco').length;
-        $('#cnt-visivel-ocorrencias').text(totalCount);
+        atualizarContadoresSidebar();
+        return novosCount;
     }
 
     function carregarProximaPaginaPratico() {
-        if (!isVisaoPratico || !vdsHasMore || vdsIsLoadingPage) return;
+        if (!isVisaoPratico || !hasUltraLoginJS || !vdsHasMore || vdsIsLoadingPage) return;
         vdsIsLoadingPage = true;
         const nextPage = vdsCurrentPage + 1;
 
         $.ajax({
             url: 'vds_sync_async.php',
             type: 'GET',
-            data: { page: nextPage, limit: 10 },
+            cache: false,
+            data: { mode: 'page', page: nextPage, limit: 20, _t: Date.now() },
             dataType: 'json',
-            timeout: 20000,
+            timeout: 22000,
             success: function(data) {
-                if (data.success && data.items && data.items.length > 0) {
-                    vdsCurrentPage = data.page || nextPage;
-                    vdsHasMore = !!data.hasMore;
-                    injetarNovosItensDOM(data.items);
+                if (data && data.success) {
+                    vdsPageRetries = 0;
+                    if (data.totalRegs !== undefined) {
+                        $('#dbg-pratico-total-regs').text(data.totalRegs);
+                    }
+                    $('#dbg-pratico-last-sync').text(new Date().toLocaleTimeString('pt-BR'));
+
+                    if (data.items && data.items.length > 0) {
+                        vdsCurrentPage = data.page || nextPage;
+                        vdsHasMore = !!data.hasMore;
+                        injetarNovosItensDOM(data.items, { prepend: false });
+                    } else {
+                        vdsHasMore = false;
+                    }
                 } else {
-                    vdsHasMore = false;
+                    // Falha transitória da VDS API: tenta até 3 vezes antes de pausar paginação
+                    vdsPageRetries++;
+                    if (vdsPageRetries >= 3) {
+                        console.warn('[VDS Progressive Sync] Limite de retentativas atingido na página ' + nextPage);
+                        vdsHasMore = false;
+                    }
                 }
             },
             error: function(xhr, status, err) {
-                console.warn('[VDS Progressive Sync] Erro ao buscar página ' + nextPage, status);
+                vdsPageRetries++;
+                console.warn('[VDS Progressive Sync] Erro ao buscar página ' + nextPage + ' (tentativa ' + vdsPageRetries + ')', status);
+                if (vdsPageRetries >= 3) {
+                    vdsHasMore = false;
+                }
             },
             complete: function() {
                 vdsIsLoadingPage = false;
                 if (vdsHasMore) {
-                    setTimeout(carregarProximaPaginaPratico, 1500);
+                    const delayNext = (vdsPageRetries > 0) ? 5000 : 1200;
+                    setTimeout(carregarProximaPaginaPratico, delayNext);
                 }
             }
         });
     }
 
-    if (isVisaoPratico && vdsHasMore) {
-        setTimeout(carregarProximaPaginaPratico, 1500);
+    // Verificação periódica automática a cada 60 segundos na Visão Prática (busca novos não lidos em Lida=0, order=desc)
+    function verificarNovosPratico60s() {
+        if (!isVisaoPratico || !hasUltraLoginJS) return;
+        if (vdsIsLoadingPage || vdsIsPolling) {
+            setTimeout(verificarNovosPratico60s, 60000);
+            return;
+        }
+
+        vdsIsPolling = true;
+        $.ajax({
+            url: 'vds_sync_async.php',
+            type: 'GET',
+            cache: false,
+            data: { mode: 'poll', page: 1, limit: 20, _t: Date.now() },
+            dataType: 'json',
+            timeout: 22000,
+            success: function(data) {
+                if (data && data.success) {
+                    if (data.debug && data.debug.http_code) {
+                        $('#dbg-pratico-http').text(data.debug.http_code);
+                    }
+                    if (data.totalRegs !== undefined) {
+                        $('#dbg-pratico-total-regs').text(data.totalRegs);
+                    }
+                    $('#dbg-pratico-last-sync').text(new Date().toLocaleTimeString('pt-BR'));
+
+                    if (data.items && data.items.length > 0) {
+                        const inseridos = injetarNovosItensDOM(data.items, { prepend: true });
+                        if (inseridos > 0 && typeof M !== 'undefined' && M.toast) {
+                            M.toast({
+                                html: `<i class="material-icons left tiny">notifications_active</i> ${inseridos} novo(s) chamado(s) não lido(s) na VDS!`,
+                                displayLength: 8000,
+                                classes: 'blue darken-2 white-text font-weight-bold rounded'
+                            });
+                        }
+                    }
+                }
+            },
+            error: function(xhr, status) {
+                console.warn('[VDS Auto-Poll 60s] Falha temporária ao verificar novos não lidos:', status);
+            },
+            complete: function() {
+                vdsIsPolling = false;
+                setTimeout(verificarNovosPratico60s, 60000);
+            }
+        });
+    }
+
+    if (isVisaoPratico && hasUltraLoginJS) {
+        if (vdsHasMore) {
+            setTimeout(carregarProximaPaginaPratico, 1200);
+        }
+        // Inicia o ciclo recorrente de 1 minuto (60.000ms) para buscar novos não lidos
+        setTimeout(verificarNovosPratico60s, 60000);
     }
 
     // Inicializar Modais
@@ -2357,6 +2482,12 @@ function executarAcaoAjaxLido(ocorrenciaId, uuidRemoto, novoStatusLidoVal) {
 
                     if (isVisaoPratico) {
                         $('#item-oco-' + ocorrenciaId).fadeOut(300, function() {
+                            const $grp = $(this).closest('.grupo-oco-wrapper');
+                            const visiveisGrupo = $grp.find('.item-oco:visible').length;
+                            $grp.find('.cnt-grupo-badge').text(visiveisGrupo);
+                            if (visiveisGrupo === 0) {
+                                $grp.fadeOut(200);
+                            }
                             const visiveis = $('.item-oco:visible').length;
                             $('#cnt-visivel-ocorrencias').text(visiveis);
                         });
@@ -2368,7 +2499,11 @@ function executarAcaoAjaxLido(ocorrenciaId, uuidRemoto, novoStatusLidoVal) {
                     $btn.attr('onclick', 'executarAcaoAjaxLido(' + ocorrenciaId + ', "' + uuidRemoto + '", 1)');
 
                     if (isVisaoPratico) {
-                        $('#item-oco-' + ocorrenciaId).fadeIn(300, function() {
+                        const $itemEl = $('#item-oco-' + ocorrenciaId);
+                        const $grp = $itemEl.closest('.grupo-oco-wrapper');
+                        $grp.show();
+                        $itemEl.fadeIn(300, function() {
+                            $grp.find('.cnt-grupo-badge').text($grp.find('.item-oco:visible').length);
                             const visiveis = $('.item-oco:visible').length;
                             $('#cnt-visivel-ocorrencias').text(visiveis);
                         });

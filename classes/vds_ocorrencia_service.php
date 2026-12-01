@@ -1005,12 +1005,21 @@ function vds_persist_item_local($item, $linkParam = null) {
 
     $bloco = null;
     $unidade = null;
-    $cargoStr = $item['cargo'] ?? '';
-    if (preg_match('/Bl(?:oco|\.)\s*([A-Za-z0-9]+)\s*-\s*(\d+)/i', $cargoStr, $bu)) {
-        $bloco = trim($bu[1]);
-        $unidade = trim($bu[2]);
+    if (!empty($item['autor']) && is_array($item['autor'])) {
+        $bloco = $item['autor']['bloco'] ?? null;
+        $unidade = $item['autor']['unidade'] ?? null;
     }
-    if (empty($bloco)) { $bloco = 'Z'; }
+    if (empty($bloco) || empty($unidade)) {
+        $cargoStr = $item['cargo'] ?? ($item['unidadeNome'] ?? '');
+        if (preg_match('/Bl(?:oco|\.)\s*([A-Za-z0-9]+)\s*-\s*(\d+)/i', $cargoStr, $bu)) {
+            $bloco = trim($bu[1]);
+            $unidade = trim($bu[2]);
+        }
+    }
+    $bloco = !empty($bloco) ? strtoupper(trim((string)$bloco)) : 'Z';
+    if (!in_array($bloco, ['A', 'B', 'C', 'D', 'E', 'F', 'Z'], true)) {
+        $bloco = 'Z';
+    }
     if (empty($unidade)) { $unidade = '999'; }
 
     // Prioriza dthora (data real de criação na VDS) em vez de dtExibicao (que é a última mensagem)
@@ -1038,10 +1047,10 @@ function vds_persist_item_local($item, $linkParam = null) {
     $localId = $ocoId;
 
     if ($protocolo || $uuidRemoto || $ocoId) {
-        $stmtFind = mysqli_prepare($link, "SELECT id, bloco, unidade FROM ocorrencias WHERE id = ? OR protocolo_vds = ? OR uuid_remoto = ? LIMIT 1");
-        $protoStr = (string)($protocolo ?? $ocoId);
-        $uuidStr = (string)$uuidRemoto;
-        mysqli_stmt_bind_param($stmtFind, "iss", $ocoId, $protoStr, $uuidStr);
+        $stmtFind = mysqli_prepare($link, "SELECT id, bloco, unidade FROM ocorrencias WHERE (? > 0 AND id = ?) OR (? != '' AND protocolo_vds = ?) OR (? != '' AND uuid_remoto = ?) LIMIT 1");
+        $protoStr = trim((string)($protocolo ?? ($ocoId > 0 ? $ocoId : '')));
+        $uuidStr = trim((string)$uuidRemoto);
+        mysqli_stmt_bind_param($stmtFind, "iissss", $ocoId, $ocoId, $protoStr, $protoStr, $uuidStr, $uuidStr);
         mysqli_stmt_execute($stmtFind);
         $resFind = mysqli_stmt_get_result($stmtFind);
         $rowFind = mysqli_fetch_assoc($resFind);
@@ -1531,9 +1540,9 @@ function vds_desvincular_ocorrencia_duplicada($linkId, $ocorrenciaId = null) {
 
 /**
  * Consulta a lista de chamados não lidos (Lida=0) diretamente na VDS API para a Visão Prática.
- * Com limit=10 por página, a API responde em < 1s de forma ultra-rápida.
+ * Alinhado com o app oficial da VDS: sortBy=dtExibicao&order=desc (mais recentes primeiro), limit=20 e Condominio.Uuid.
  */
-function vds_get_ocorrencias_pratico($usuarioIdConselho = null, $limit = 10, $page = 1) {
+function vds_get_ocorrencias_pratico($usuarioIdConselho = null, $limit = 20, $page = 1, $condominioUuid = null) {
     $uId = (int)($usuarioIdConselho ?? 1);
     $page = max(1, (int)$page);
     $limit = max(1, (int)$limit);
@@ -1566,7 +1575,11 @@ function vds_get_ocorrencias_pratico($usuarioIdConselho = null, $limit = 10, $pa
         ];
     }
 
-    $url = VDS_BASE_URL . '/ocorrencia?page=' . $page . '&limit=' . $limit . '&sortBy=dtExibicao&order=asc&Lida=0&Caixa=0';
+    $condUuid = $condominioUuid ?: vds_get_default_condominio_uuid();
+    $url = VDS_BASE_URL . '/ocorrencia?page=' . $page . '&limit=' . $limit . '&sortBy=dtExibicao&order=desc&Caixa=0&Lida=0&Tipo=';
+    if (!empty($condUuid)) {
+        $url .= '&Condominio.Uuid=' . urlencode($condUuid);
+    }
     $debug['url'] = $url;
 
     $ch = curl_init($url);
@@ -1579,7 +1592,9 @@ function vds_get_ocorrencias_pratico($usuarioIdConselho = null, $limit = 10, $pa
         CURLOPT_HTTPHEADER => [
             'Authorization: Bearer ' . $token,
             'Origin: ' . VDS_ORIGIN_HEADER,
-            'Accept: application/json, text/plain, */*'
+            'Referer: ' . VDS_ORIGIN_HEADER . '/',
+            'Accept: application/json, text/plain, */*',
+            'Cache-Control: no-cache'
         ]
     ]);
 
@@ -1606,7 +1621,9 @@ function vds_get_ocorrencias_pratico($usuarioIdConselho = null, $limit = 10, $pa
                 CURLOPT_HTTPHEADER => [
                     'Authorization: Bearer ' . $retryToken,
                     'Origin: ' . VDS_ORIGIN_HEADER,
-                    'Accept: application/json, text/plain, */*'
+                    'Referer: ' . VDS_ORIGIN_HEADER . '/',
+                    'Accept: application/json, text/plain, */*',
+                    'Cache-Control: no-cache'
                 ]
             ]);
             $response = curl_exec($chRetry);
@@ -1732,7 +1749,7 @@ function vds_marcar_como_lido($uuidRemoto, $usuarioIdConselho = null, $ocorrenci
     }
     DBClose($link);
 
-    // Tentar envio à VDS via PUT com timeout curto (5s) se tiver Ultra-Login
+    // Tentar envio à VDS via PUT com timeout adequado (12s) se tiver Ultra-Login
     $token = vds_get_token($usuarioIdConselho, false);
     if ($token && $uuidRemoto) {
         $urlLeitura = VDS_BASE_URL . '/ocorrencia/leitura/' . urlencode($uuidRemoto);
@@ -1740,13 +1757,14 @@ function vds_marcar_como_lido($uuidRemoto, $usuarioIdConselho = null, $ocorrenci
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CUSTOMREQUEST => 'PUT',
-            CURLOPT_TIMEOUT => 5,
-            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_TIMEOUT => 12,
+            CURLOPT_CONNECTTIMEOUT => 4,
             CURLOPT_SSL_VERIFYPEER => false,
             CURLOPT_HTTPHEADER => [
                 'Authorization: Bearer ' . $token,
                 'Content-Length: 0',
-                'Origin: ' . VDS_ORIGIN_HEADER
+                'Origin: ' . VDS_ORIGIN_HEADER,
+                'Referer: ' . VDS_ORIGIN_HEADER . '/'
             ]
         ]);
         $response = curl_exec($ch);

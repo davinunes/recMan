@@ -30,7 +30,7 @@ Esta skill fornece todas as diretrizes, endpoints, headers, payloads e especific
 - **Tipos de Documento de Identificação:** `GET /pessoa_documento_tipo?Condominio.Uuid={condominioUuid}`
 
 ### B. Ocorrências, Fale Com & Fluxo de Anexos em 3 Etapas
-- **Listar Não Lidos (Modo Prático - Token Usuário):** `GET /ocorrencia?page=1&limit=50&sortBy=dtExibicao&order=asc&Lida=0&Caixa=0`
+- **Listar Não Lidos (Modo Prático - Token Usuário):** `GET /ocorrencia?page=1&limit=20&sortBy=dtExibicao&order=desc&Caixa=0&Lida=0&Tipo=&Condominio.Uuid={condominioUuid}`
 - **Listar Todas / Sincronização Global (Token Sistema):** `GET /ocorrencia?page=1&limit=50&sortBy=dtExibicao&order=desc&Caixa=0&Lida=9`
 - **Buscar por Número do Protocolo:** `GET /ocorrencia?page=1&limit=20&sortBy=dtExibicao&order=desc&Lida=9&Protocolo={numeroProtocolo}&Caixa=0`
 - **Detalhes da Ocorrência:** `GET /ocorrencia/{ocorrenciaUuid}`
