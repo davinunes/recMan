@@ -720,13 +720,14 @@ switch ($_GET['metodo']) {
             $modelConfig = 'gemini-2.5-flash';
         }
 
-        // Lista de modelos a tentar (modelo primário + fallback leve e estável ativo na conta)
+        // Lista de modelos a tentar (modelo primário + fallback estável)
         $modelsToTry = [$modelConfig];
-        $fallbackModel = ($modelConfig === 'gemini-2.5-flash-lite') ? 'gemini-flash-latest' : 'gemini-2.5-flash-lite';
+        $fallbackModel = ($modelConfig === 'gemini-flash-latest') ? 'gemini-2.5-flash-lite' : 'gemini-flash-latest';
         if (!in_array($fallbackModel, $modelsToTry)) {
             $modelsToTry[] = $fallbackModel;
         }
 
+        $errors = [];
         $lastError = 'Erro desconhecido ao consultar a API do Gemini.';
         $suggestions = null;
 
@@ -799,10 +800,11 @@ switch ($_GET['metodo']) {
             // Se houve erro de transporte do cURL (HTTP 0)
             if ($response === false || $httpCode === 0) {
                 if ($curlErrno === 28) { // CURLE_OPERATION_TIMEDOUT
-                    $lastError = "Tempo limite esgotado (timeout de 60s) aguardando resposta da IA no modelo {$currentModel}.";
+                    $errors[] = "Tempo limite esgotado (timeout de 60s) aguardando resposta da IA no modelo {$currentModel}.";
                 } else {
-                    $lastError = "Falha de conexão cURL no modelo {$currentModel} (código {$curlErrno}): {$curlError}";
+                    $errors[] = "Falha de conexão cURL no modelo {$currentModel} (código {$curlErrno}): {$curlError}";
                 }
+                $lastError = implode(' | ', $errors);
                 continue; // Tenta o próximo modelo no fallback
             }
 
@@ -810,7 +812,8 @@ switch ($_GET['metodo']) {
             if ($httpCode !== 200) {
                 $errData = json_decode($response, true);
                 $errMsg = isset($errData['error']['message']) ? $errData['error']['message'] : 'Erro desconhecido na API do Gemini.';
-                $lastError = "API Gemini ({$currentModel}) retornou código HTTP {$httpCode}: {$errMsg}";
+                $errors[] = "API Gemini ({$currentModel}) retornou código HTTP {$httpCode}: {$errMsg}";
+                $lastError = implode(' | ', $errors);
                 continue; // Tenta o próximo modelo no fallback
             }
 
@@ -818,13 +821,15 @@ switch ($_GET['metodo']) {
             $jsonText = $resData['candidates'][0]['content']['parts'][0]['text'] ?? '';
 
             if (empty($jsonText)) {
-                $lastError = "Nenhum texto retornado pela IA ({$currentModel}).";
+                $errors[] = "Nenhum texto retornado pela IA ({$currentModel}).";
+                $lastError = implode(' | ', $errors);
                 continue;
             }
 
             $decodedSuggestions = json_decode(trim($jsonText), true);
             if (!$decodedSuggestions) {
-                $lastError = "Resposta da IA ({$currentModel}) não pôde ser decodificada como JSON: " . $jsonText;
+                $errors[] = "Resposta da IA ({$currentModel}) não pôde ser decodificada como JSON: " . $jsonText;
+                $lastError = implode(' | ', $errors);
                 continue;
             }
 
