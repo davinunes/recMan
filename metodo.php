@@ -927,7 +927,9 @@ switch ($_GET['metodo']) {
 
         echo json_encode([
             'success' => true,
-            'suggestions' => $suggestions
+            'suggestions' => $suggestions,
+            'provedor' => 'Gemini (legado)',
+            'modelo' => $currentModel
         ]);
         break;
     case "editaParecer":

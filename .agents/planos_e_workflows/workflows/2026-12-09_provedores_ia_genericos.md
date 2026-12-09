@@ -33,10 +33,39 @@ flowchart TD
 ## Cooldown
 - Falha: `min(600, 60 * (falhas_anteriores + 1))` s; 401/403: 600 s. Sucesso zera.
 
+## Chave mestra de criptografia (`iaChaveMestra`)
+Ordem de busca (a primeira encontrada vence; o valor passa por SHA-256):
+1. Constante `IA_ENC_KEY` em `classes/key.php` (fora do Git).
+2. Variável de ambiente `IA_ENC_KEY` (`getenv` / `$_SERVER`).
+3. Arquivo apontado por `IA_ENC_KEY_FILE` (padrão Docker/Kubernetes secrets).
+4. Fallback: derivada de `DB_PASSWORD` + `DB_DATABASE` (trocar a senha do banco invalida as chaves salvas).
+
+Definir a chave ANTES de cadastrar provedores; trocá-la depois exige recadastrar as chaves.
+
+### Debian (sem container)
+```bash
+sudo mkdir -p /etc/recman
+openssl rand -base64 48 | sudo tee /etc/recman/ia.key >/dev/null
+sudo chown root:www-data /etc/recman/ia.key && sudo chmod 640 /etc/recman/ia.key
+```
+- php-fpm: `env[IA_ENC_KEY_FILE] = /etc/recman/ia.key` em `/etc/php/<v>/fpm/pool.d/www.conf` + `systemctl reload php<v>-fpm`.
+- Apache/mod_php: `SetEnv IA_ENC_KEY_FILE /etc/recman/ia.key` no vhost + `systemctl reload apache2`.
+- Cron/CLI: `IA_ENC_KEY_FILE=/etc/recman/ia.key php script.php` (CLI não herda env do fpm/Apache).
+- Container (futuro): montar o arquivo como secret e apontar `IA_ENC_KEY_FILE`; sem mudança de código.
+
 ## Implantação
-1. `php migrates/migrate_ia_provedor.php` (cria tabela, importa Gemini legado, define estratégia).
-2. Definir `IA_ENC_KEY` em `classes/key.php` (fora do Git).
+1. Definir a chave mestra (acima).
+2. `php migrates/migrate_ia_provedor.php` (cria tabela, importa Gemini legado, define estratégia).
 3. Cadastrar provedores (ex.: Coarena OpenAI `https://coarena.ai/api/v1`, Coarena Anthropic `https://coarena.ai/api`).
+
+## Feedback visual (`meu.js`, botão `#btnAjudaIA`)
+- Resposta de `sugerirParecerIA` inclui `provedor` e `modelo` (legado: `Gemini (legado)` + modelo).
+- Toast de sucesso exibe "Provedor/modelo: X · Y" (6 s) e chip persistente `#iaOrigemInfo` ao lado do botão: "Gerado por X · Y".
+- Em erro, a mensagem lista cada provedor que falhou e o motivo.
+
+## Observações de segurança
+- Backup (`backup.php`) segue usando `DB_PASSWORD` (decisão: manter por ora).
+- `gemini_api_key` legada permanece em texto puro em `config_sistema`; remover após validar a importação.
 
 ## Pendências / fase 2
 - Anonimização do prompt para provedores de terceiros (LGPD).

@@ -565,7 +565,19 @@ $(document).on('click', '#btnAjudaIA', function () {
                     M.textareaAutoResize($(this));
                 });
 
-                M.toast({ html: 'Sugestão da IA aplicada com sucesso!', classes: 'rounded green' });
+                const origem = response.provedor ? (response.provedor + (response.modelo ? ' · ' + response.modelo : '')) : '';
+                let info = $('#iaOrigemInfo');
+                if (!info.length) {
+                    info = $('<span id="iaOrigemInfo" class="chip purple lighten-5 purple-text text-darken-2" style="margin-left: 10px; vertical-align: middle;"></span>');
+                    btn.after(info);
+                }
+                if (origem) {
+                    info.empty().append($('<i class="material-icons" style="font-size: 16px; vertical-align: middle; margin-right: 4px;">psychology</i>')).append(document.createTextNode('Gerado por ' + origem)).show();
+                } else {
+                    info.hide();
+                }
+
+                M.toast({ html: 'Sugestão da IA aplicada com sucesso!' + (origem ? '<br><small>Provedor/modelo: ' + $('<div>').text(origem).html() + '</small>' : ''), classes: 'rounded green', displayLength: 6000 });
             } else {
                 M.toast({ html: 'Erro da IA: ' + (response.error || 'Erro desconhecido'), classes: 'rounded red' });
             }

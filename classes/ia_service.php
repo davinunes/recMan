@@ -20,9 +20,24 @@ const IA_TIPOS_API = ['openai', 'anthropic', 'gemini'];
 
 function iaChaveMestra()
 {
-    if (defined('IA_ENC_KEY') && IA_ENC_KEY !== '') {
-        return hash('sha256', IA_ENC_KEY, true);
+    // 1) constante em classes/key.php
+    $segredo = (defined('IA_ENC_KEY') && IA_ENC_KEY !== '') ? IA_ENC_KEY : '';
+    // 2) variável de ambiente (php-fpm env[], Apache SetEnv, systemd, container)
+    if ($segredo === '') {
+        $env = getenv('IA_ENC_KEY');
+        if ($env === false || $env === '') $env = $_SERVER['IA_ENC_KEY'] ?? ($_SERVER['REDIRECT_IA_ENC_KEY'] ?? '');
+        $segredo = (string)$env;
     }
+    // 3) arquivo apontado por IA_ENC_KEY_FILE (padrão Docker/Kubernetes secrets)
+    if ($segredo === '') {
+        $arq = getenv('IA_ENC_KEY_FILE');
+        if ($arq === false || $arq === '') $arq = $_SERVER['IA_ENC_KEY_FILE'] ?? '';
+        if ($arq !== '' && is_readable($arq)) $segredo = trim((string)file_get_contents($arq));
+    }
+    if ($segredo !== '') {
+        return hash('sha256', $segredo, true);
+    }
+    // 4) fallback: derivado das credenciais do banco
     $seed = (defined('DB_PASSWORD') ? DB_PASSWORD : '') . '|' . (defined('DB_DATABASE') ? DB_DATABASE : '') . '|recman-ia-v1';
     return hash('sha256', $seed, true);
 }
