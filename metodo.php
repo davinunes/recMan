@@ -592,6 +592,61 @@ switch ($_GET['metodo']) {
             'models' => $modelList
         ], JSON_UNESCAPED_UNICODE);
         break;
+    case "iaListarProvedores":
+    case "iaSalvarProvedor":
+    case "iaExcluirProvedor":
+    case "iaProbeProvedor":
+    case "iaSalvarEstrategia":
+        session_start();
+        header('Content-Type: application/json; charset=utf-8');
+        if (empty($_SESSION['user_id'])) {
+            http_response_code(401);
+            echo json_encode(['success' => false, 'error' => 'Sessão expirada.']);
+            break;
+        }
+        require_once __DIR__ . "/classes/ia_service.php";
+
+        if ($_GET['metodo'] === 'iaListarProvedores') {
+            echo json_encode([
+                'success' => true,
+                'estrategia' => getConfigSistema('ia_estrategia') ?: 'fallback',
+                'provedores' => iaListarProvedores(false, false)
+            ], JSON_UNESCAPED_UNICODE);
+        } elseif ($_GET['metodo'] === 'iaSalvarProvedor') {
+            list($novoId, $erro) = iaSalvarProvedor($_POST);
+            echo json_encode($novoId ? ['success' => true, 'id' => $novoId] : ['success' => false, 'error' => $erro], JSON_UNESCAPED_UNICODE);
+        } elseif ($_GET['metodo'] === 'iaExcluirProvedor') {
+            echo json_encode(['success' => iaExcluirProvedor((int)($_POST['id'] ?? 0))]);
+        } elseif ($_GET['metodo'] === 'iaSalvarEstrategia') {
+            $est = ($_POST['estrategia'] ?? '') === 'balanceado' ? 'balanceado' : 'fallback';
+            echo json_encode(['success' => (bool)upsertConfigSistema('ia_estrategia', $est)]);
+        } else { // iaProbeProvedor: usa dados do formulário; chave vazia + id => chave salva
+            $tipo = trim($_POST['tipo_api'] ?? '');
+            if (!in_array($tipo, IA_TIPOS_API, true)) {
+                echo json_encode(['success' => false, 'error' => 'Tipo de API inválido.']);
+                break;
+            }
+            $baseUrl = trim($_POST['base_url'] ?? '');
+            if ($baseUrl === '' && $tipo === 'gemini') {
+                $baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
+            }
+            list($baseUrl, $erroUrl) = iaValidarBaseUrl($baseUrl, $tipo);
+            if ($erroUrl) {
+                echo json_encode(['success' => false, 'error' => $erroUrl]);
+                break;
+            }
+            $chave = trim($_POST['api_key'] ?? '');
+            if ($chave === '' && !empty($_POST['id'])) {
+                $salvo = iaGetProvedor((int)$_POST['id'], true);
+                $chave = $salvo ? $salvo['api_key'] : '';
+            }
+            if ($chave === '') {
+                echo json_encode(['success' => false, 'error' => 'Informe a chave de API.']);
+                break;
+            }
+            echo json_encode(iaListarModelos(['tipo_api' => $tipo, 'base_url' => $baseUrl, 'api_key' => $chave]), JSON_UNESCAPED_UNICODE);
+        }
+        break;
     case "sugerirParecerIA":
         session_start();
         header('Content-Type: application/json; charset=utf-8');
@@ -660,8 +715,12 @@ switch ($_GET['metodo']) {
             }
         }
 
-        if (empty($geminiKey)) {
-            echo json_encode(['success' => false, 'error' => 'Chave do Gemini (GEMINI_API_KEY) não configurada no .env ou no banco de dados.']);
+        // Provedores genéricos cadastrados (ia_provedor) têm prioridade sobre a config legada do Gemini
+        require_once __DIR__ . "/classes/ia_service.php";
+        $usarProvedores = count(iaListarProvedores(true, false)) > 0;
+
+        if (!$usarProvedores && empty($geminiKey)) {
+            echo json_encode(['success' => false, 'error' => 'Nenhum provedor de IA ativo cadastrado e chave do Gemini (GEMINI_API_KEY) não configurada.']);
             break;
         }
 
@@ -714,7 +773,30 @@ switch ($_GET['metodo']) {
         $prompt .= "- Comentários/Debates dos Conselheiros:\n{$comentariosStr}\n\n";
         $prompt .= "Retorne apenas o JSON correspondente ao schema solicitado, sem marcações markdown de bloco de código.";
 
-        // 7. Configuração do modelo e requisição HTTP para a API do Gemini
+        // 7a. Fluxo novo: provedores cadastrados com fallback/balanceamento
+        if ($usarProvedores) {
+            $ia = iaGerarComFallback($prompt, [
+                'assunto' => $descAssunto,
+                'notificacao' => $descNotificacao,
+                'analise' => $descAnalise,
+                'resultado' => $descResultado,
+                'conclusao' => $descConclusao
+            ], getConfigSistema('ia_estrategia') ?: 'fallback');
+
+            if ($ia['success']) {
+                echo json_encode([
+                    'success' => true,
+                    'suggestions' => $ia['data'],
+                    'provedor' => $ia['provedor'],
+                    'modelo' => $ia['modelo']
+                ], JSON_UNESCAPED_UNICODE);
+            } else {
+                echo json_encode(['success' => false, 'error' => implode(' | ', $ia['erros'])], JSON_UNESCAPED_UNICODE);
+            }
+            break;
+        }
+
+        // 7. (Legado) Configuração do modelo e requisição HTTP para a API do Gemini
         $modelConfig = getConfigSistema('gemini_modelo');
         if (empty($modelConfig)) {
             $modelConfig = 'gemini-2.5-flash';

@@ -5,8 +5,80 @@ require_once "classes/repositorio.php";
 <div class="container">
     <div class="row">
         <div class="col s12">
-            <h4><i class="material-icons left purple-text" style="font-size: 2.5rem;">psychology</i>Configurações da IA (Gemini)</h4>
+            <h4><i class="material-icons left purple-text" style="font-size: 2.5rem;">psychology</i>Configurações da IA</h4>
             <p>Gerencie as instruções e prompts utilizados pela Inteligência Artificial para gerar as sugestões automáticas de parecer.</p>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col s12">
+            <div class="card">
+                <div class="card-content">
+                    <span class="card-title" style="display: flex; align-items: center; gap: 8px;">
+                        <i class="material-icons purple-text">hub</i> Provedores de IA
+                    </span>
+                    <p class="grey-text" style="margin-bottom: 15px;">
+                        Cadastre provedores OpenAI-compatíveis, Anthropic-compatíveis ou Gemini. As chaves são armazenadas criptografadas.
+                        Se houver ao menos um provedor ativo, ele substitui a configuração legada do Gemini abaixo.
+                    </p>
+                    <div class="row" style="margin-bottom: 0;">
+                        <div class="input-field col s12 m5">
+                            <select id="iaEstrategia">
+                                <option value="fallback">Fallback por prioridade</option>
+                                <option value="balanceado">Balanceado por peso (com fallback)</option>
+                            </select>
+                            <label>Estratégia de chamadas</label>
+                        </div>
+                    </div>
+                    <table class="highlight responsive-table" style="font-size: 0.9rem;">
+                        <thead><tr><th>Prior.</th><th>Nome</th><th>Tipo</th><th>Modelo</th><th>Peso</th><th>Chave</th><th>Status</th><th></th></tr></thead>
+                        <tbody id="iaProvedoresBody"><tr><td colspan="8" class="grey-text">Carregando...</td></tr></tbody>
+                    </table>
+                </div>
+                <div class="card-action">
+                    <button type="button" class="btn purple darken-2 waves-effect waves-light" id="btnNovoProvedor"><i class="material-icons left">add</i>Novo provedor</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="modalProvedor" class="modal modal-fixed-footer">
+        <div class="modal-content">
+            <h5 id="provTitulo">Provedor</h5>
+            <input type="hidden" id="provId">
+            <div class="row">
+                <div class="input-field col s12 m6"><input type="text" id="provNome" maxlength="100" placeholder="Ex.: Coarena"><label for="provNome" class="active">Nome</label></div>
+                <div class="input-field col s12 m6">
+                    <select id="provTipo">
+                        <option value="openai">OpenAI-compatível</option>
+                        <option value="anthropic">Anthropic-compatível</option>
+                        <option value="gemini">Google Gemini</option>
+                    </select><label>Tipo de API</label>
+                </div>
+            </div>
+            <div class="row">
+                <div class="input-field col s12"><input type="text" id="provBaseUrl" placeholder="https://coarena.ai/api/v1"><label for="provBaseUrl" class="active">URL base (https)</label>
+                    <span class="helper-text">OpenAI: ex. https://coarena.ai/api/v1 · Anthropic: ex. https://coarena.ai/api · Gemini: vazio usa o padrão do Google</span></div>
+            </div>
+            <div class="row">
+                <div class="input-field col s12"><input type="password" id="provApiKey" autocomplete="new-password"><label for="provApiKey" class="active">Chave de API</label>
+                    <span class="helper-text" id="provKeyHelp"></span></div>
+            </div>
+            <div class="row">
+                <div class="input-field col s12 m8"><input type="text" id="provModelo" list="provModelosList" placeholder="Selecione ou digite"><datalist id="provModelosList"></datalist><label for="provModelo" class="active">Modelo</label></div>
+                <div class="col s12 m4" style="padding-top: 18px;"><button type="button" class="btn-small purple lighten-1" id="btnProvBuscarModelos"><i class="material-icons left">sensors</i>Buscar modelos</button></div>
+            </div>
+            <div id="provProbeMsg" style="margin-bottom: 10px;"></div>
+            <div class="row">
+                <div class="input-field col s6 m3"><input type="number" id="provPrioridade" min="0" value="10"><label for="provPrioridade" class="active">Prioridade (menor primeiro)</label></div>
+                <div class="input-field col s6 m3"><input type="number" id="provPeso" min="1" max="100" value="1"><label for="provPeso" class="active">Peso</label></div>
+                <div class="input-field col s6 m3"><input type="number" id="provTimeout" min="5" max="300" value="60"><label for="provTimeout" class="active">Timeout (s)</label></div>
+                <div class="col s6 m3" style="padding-top: 22px;"><label><input type="checkbox" id="provAtivo" checked><span>Ativo</span></label></div>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn-flat modal-close">Cancelar</button>
+            <button type="button" class="btn purple darken-2" id="btnSalvarProvedor">Salvar</button>
         </div>
     </div>
 
@@ -175,6 +247,91 @@ require_once "classes/repositorio.php";
 $(document).ready(function(){
     // Inicializar select do Materialize
     $('select').formSelect();
+
+    // ===== Provedores de IA =====
+    const esc = s => $('<div>').text(s == null ? '' : String(s)).html();
+    const tipoLabel = {openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini'};
+    let provedores = [];
+    $('#modalProvedor').modal();
+
+    function carregarProvedores() {
+        $.post('metodo.php?metodo=iaListarProvedores', {}, function(res){
+            if (!res.success) { M.toast({html: res.error || 'Erro ao listar provedores', classes: 'red rounded'}); return; }
+            provedores = res.provedores;
+            $('#iaEstrategia').val(res.estrategia).formSelect();
+            const body = $('#iaProvedoresBody').empty();
+            if (!provedores.length) { body.html('<tr><td colspan="8" class="grey-text">Nenhum provedor cadastrado (usando configuração legada do Gemini).</td></tr>'); return; }
+            provedores.forEach(function(p){
+                let status = p.ativo ? '<span class="green-text">Ativo</span>' : '<span class="grey-text">Inativo</span>';
+                if (p.cooldown_ate && new Date(p.cooldown_ate.replace(' ', 'T')) > new Date()) status = '<span class="orange-text">Em cooldown</span>';
+                if (p.ultimo_erro) status += '<br><small class="red-text" title="' + esc(p.ultimo_erro) + '">' + esc(p.ultimo_erro.substring(0, 60)) + '</small>';
+                body.append('<tr>' +
+                    '<td>' + p.prioridade + '</td><td>' + esc(p.nome) + '</td><td>' + tipoLabel[p.tipo_api] + '</td>' +
+                    '<td><code>' + esc(p.modelo) + '</code></td><td>' + p.peso + '</td><td>' + esc(p.chave_mascarada) + '</td><td>' + status + '</td>' +
+                    '<td style="white-space:nowrap"><a href="#!" class="btn-edit-prov" data-id="' + p.id + '"><i class="material-icons purple-text">edit</i></a> ' +
+                    '<a href="#!" class="btn-del-prov" data-id="' + p.id + '"><i class="material-icons red-text">delete</i></a></td></tr>');
+            });
+        }, 'json');
+    }
+
+    function abrirModal(p) {
+        p = p || {id: '', nome: '', tipo_api: 'openai', base_url: '', modelo: '', prioridade: 10, peso: 1, timeout_s: 60, ativo: 1, tem_chave: false};
+        $('#provTitulo').text(p.id ? 'Editar provedor' : 'Novo provedor');
+        $('#provId').val(p.id); $('#provNome').val(p.nome); $('#provTipo').val(p.tipo_api).formSelect();
+        $('#provBaseUrl').val(p.base_url); $('#provApiKey').val(''); $('#provModelo').val(p.modelo);
+        $('#provPrioridade').val(p.prioridade); $('#provPeso').val(p.peso); $('#provTimeout').val(p.timeout_s);
+        $('#provAtivo').prop('checked', !!p.ativo);
+        $('#provKeyHelp').text(p.tem_chave ? 'Chave salva (' + p.chave_mascarada + '). Deixe em branco para mantê-la.' : '');
+        $('#provProbeMsg').empty(); $('#provModelosList').empty();
+        M.updateTextFields();
+        $('#modalProvedor').modal('open');
+    }
+
+    $('#btnNovoProvedor').click(function(){ abrirModal(null); });
+    $(document).on('click', '.btn-edit-prov', function(){
+        const p = provedores.find(x => x.id == $(this).data('id'));
+        if (p) abrirModal(p);
+    });
+    $(document).on('click', '.btn-del-prov', function(){
+        if (!confirm('Excluir este provedor?')) return;
+        $.post('metodo.php?metodo=iaExcluirProvedor', {id: $(this).data('id')}, function(res){
+            if (res.success) { M.toast({html: 'Provedor excluído', classes: 'green rounded'}); carregarProvedores(); }
+            else M.toast({html: 'Erro ao excluir', classes: 'red rounded'});
+        }, 'json');
+    });
+
+    $('#iaEstrategia').change(function(){
+        $.post('metodo.php?metodo=iaSalvarEstrategia', {estrategia: $(this).val()}, function(res){
+            M.toast({html: res.success ? 'Estratégia salva' : 'Erro ao salvar estratégia', classes: (res.success ? 'green' : 'red') + ' rounded'});
+        }, 'json');
+    });
+
+    $('#btnProvBuscarModelos').click(function(){
+        const btn = $(this).addClass('disabled');
+        $('#provProbeMsg').html('<span class="grey-text">Consultando modelos...</span>');
+        $.post('metodo.php?metodo=iaProbeProvedor', {
+            id: $('#provId').val(), tipo_api: $('#provTipo').val(), base_url: $('#provBaseUrl').val(), api_key: $('#provApiKey').val()
+        }, function(res){
+            btn.removeClass('disabled');
+            if (!res.success) { $('#provProbeMsg').html('<span class="red-text">' + esc(res.error) + '</span>'); return; }
+            const dl = $('#provModelosList').empty();
+            res.models.forEach(m => dl.append($('<option>').val(m.id).text(m.displayName)));
+            $('#provProbeMsg').html('<span class="green-text">Conectado (' + res.latencyMs + 'ms) - ' + res.total + ' modelos. Clique no campo Modelo para escolher.</span>');
+        }, 'json').fail(function(){ btn.removeClass('disabled'); $('#provProbeMsg').html('<span class="red-text">Falha de comunicação com o servidor.</span>'); });
+    });
+
+    $('#btnSalvarProvedor').click(function(){
+        $.post('metodo.php?metodo=iaSalvarProvedor', {
+            id: $('#provId').val(), nome: $('#provNome').val(), tipo_api: $('#provTipo').val(), base_url: $('#provBaseUrl').val(),
+            api_key: $('#provApiKey').val(), modelo: $('#provModelo').val(), prioridade: $('#provPrioridade').val(),
+            peso: $('#provPeso').val(), timeout_s: $('#provTimeout').val(), ativo: $('#provAtivo').is(':checked') ? 1 : 0
+        }, function(res){
+            if (res.success) { $('#modalProvedor').modal('close'); M.toast({html: 'Provedor salvo', classes: 'green rounded'}); carregarProvedores(); }
+            else M.toast({html: res.error || 'Erro ao salvar', classes: 'red rounded'});
+        }, 'json');
+    });
+
+    carregarProvedores();
 
     // Garantir o auto-resize das textareas do Materialize
     setTimeout(function() {
