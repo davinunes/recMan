@@ -1,6 +1,9 @@
 # Workflow: Provedores de IA genéricos (sugestão de parecer)
 
 ## Fluxo de chamada (`metodo.php` → `sugerirParecerIA`)
+- Contexto montado no prompt: dados do recurso (bloco/unidade, defesa), resultado do voto, artigo da notificação, comentários dos conselheiros (com nomes de anexos, se houver), nomes dos anexos do recurso (`getAnexos`), diligências (`getDiligencias` com data, autor, status enviada/interna, texto e anexos) e, quando `ia_enviar_regimento_completo` != `'0'` (padrão ativo), o JSON minificado de `regimento/database.json` (~114 KB).
+- Toggle na UI em `palco/configuracoes_ia.php` (`#iaEnviarRegimentoCompleto`) permite ativar/desativar o envio completo do regimento sem editar código.
+
 ```mermaid
 flowchart TD
     A[sugerirParecerIA] --> B[Monta prompt: recurso, artigo, comentários, voto]

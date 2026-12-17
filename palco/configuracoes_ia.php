@@ -228,6 +228,19 @@ require_once "classes/repositorio.php";
                                 <label for="geminiDescConclusaoInput">Instrução para 'Conclusão'</label>
                             </div>
                         </div>
+
+                        <div class="row" style="margin-bottom: 5px;">
+                            <div class="col s12">
+                                <?php $enviarReg = getConfigSistema('ia_enviar_regimento_completo'); ?>
+                                <label>
+                                    <input type="checkbox" id="iaEnviarRegimentoCompleto" <?php echo ($enviarReg !== '0') ? 'checked' : ''; ?>>
+                                    <span>Enviar JSON completo do Regimento Interno (<code>regimento/database.json</code>) junto ao contexto da IA</span>
+                                </label>
+                                <span class="helper-text" style="display: block; margin-left: 35px; color: #757575; font-size: 0.85rem;">
+                                    Melhora a fundamentação jurídica com todos os artigos (~114 KB). Desmarque caso use modelos com limite pequeno de contexto.
+                                </span>
+                            </div>
+                        </div>
                     </form>
                 </div>
                 <div class="card-action">
@@ -364,7 +377,8 @@ $(document).ready(function(){
             gemini_desc_notificacao: descNotificacao,
             gemini_desc_analise: descAnalise,
             gemini_desc_resultado: descResultado,
-            gemini_desc_conclusao: descConclusao
+            gemini_desc_conclusao: descConclusao,
+            ia_enviar_regimento_completo: $('#iaEnviarRegimentoCompleto').is(':checked') ? '1' : '0'
         };
 
         $.post('metodo.php?metodo=upsertMultipleConfigSistema', { configs: configs }, function(res){

@@ -679,15 +679,59 @@ switch ($_GET['metodo']) {
             $artigoTexto = getArtigoRegimentoTexto($artigoNota);
         }
 
-        // 3. Obter comentários dos conselheiros
+        // 3. Obter comentários dos conselheiros (e eventuais anexos)
         $mensagens = getMensagens($recursoId);
         $comentariosStr = "";
         if (!empty($mensagens)) {
             foreach ($mensagens as $msg) {
-                $comentariosStr .= "- " . ($msg['nome'] ?? 'Conselheiro') . ": " . $msg['texto'] . "\n";
+                $linha = "- " . ($msg['nome'] ?? 'Conselheiro') . ": " . $msg['texto'];
+                if (!empty($msg['id'])) {
+                    $msgAnexos = getMensagemAnexos($msg['id']);
+                    if (!empty($msgAnexos)) {
+                        $nomesMsgAnx = array_filter(array_column($msgAnexos, 'nome_arquivo'));
+                        if (!empty($nomesMsgAnx)) {
+                            $linha .= " [Anexos: " . implode(', ', $nomesMsgAnx) . "]";
+                        }
+                    }
+                }
+                $comentariosStr .= $linha . "\n";
             }
         } else {
             $comentariosStr = "Nenhum comentário registrado.";
+        }
+
+        // 3b. Obter nomes dos anexos do recurso
+        $anexosRecurso = getAnexos($rec);
+        $anexosStr = "Nenhum anexo enviado.";
+        if (!empty($anexosRecurso)) {
+            $nomesAnexos = array_filter(array_column($anexosRecurso, 'nome_arquivo'));
+            if (!empty($nomesAnexos)) {
+                $anexosStr = "- " . implode("\n- ", $nomesAnexos);
+            }
+        }
+
+        // 3c. Obter diligências do recurso (e seus anexos)
+        $diligencias = getDiligencias($recursoId);
+        $diligenciasStr = "Nenhuma diligência registrada.";
+        if (!empty($diligencias)) {
+            $linhasDil = [];
+            foreach ($diligencias as $dil) {
+                $dataDil = !empty($dil['timestamp']) ? date('d/m/Y H:i', strtotime($dil['timestamp'])) : '';
+                $statusDil = !empty($dil['enviada_ao_requerente']) ? 'Enviada ao morador' : 'Interna';
+                $autorDil = $dil['nome'] ?? 'Conselheiro';
+                $linhaDil = "- [{$dataDil}] {$autorDil} ({$statusDil}): " . trim((string)($dil['texto'] ?? ''));
+                if (!empty($dil['id'])) {
+                    $dilAnexos = getDiligenciaAnexos($dil['id']);
+                    if (!empty($dilAnexos)) {
+                        $nomesDilAnx = array_filter(array_column($dilAnexos, 'nome_arquivo'));
+                        if (!empty($nomesDilAnx)) {
+                            $linhaDil .= " [Anexos: " . implode(', ', $nomesDilAnx) . "]";
+                        }
+                    }
+                }
+                $linhasDil[] = $linhaDil;
+            }
+            $diligenciasStr = implode("\n", $linhasDil);
         }
 
         // 4. Obter resultado da votação
@@ -771,6 +815,24 @@ switch ($_GET['metodo']) {
         $prompt .= "- Argumentação do Morador (Defesa):\n{$recurso['detalhes']}\n\n";
         $prompt .= "- Artigo do Regulamento Interno infringido:\n{$artigoTexto}\n\n";
         $prompt .= "- Comentários/Debates dos Conselheiros:\n{$comentariosStr}\n\n";
+        $prompt .= "- Anexos do Recurso (nomes dos arquivos):\n{$anexosStr}\n\n";
+        $prompt .= "- Diligências Registradas:\n{$diligenciasStr}\n\n";
+
+        $enviarRegimentoCompleto = getConfigSistema('ia_enviar_regimento_completo');
+        if ($enviarRegimentoCompleto === null || $enviarRegimentoCompleto === '' || $enviarRegimentoCompleto === '1') {
+            $regimentoPath = __DIR__ . '/regimento/database.json';
+            if (is_readable($regimentoPath)) {
+                $regimentoRaw = file_get_contents($regimentoPath);
+                $regimentoDecoded = json_decode((string)$regimentoRaw, true);
+                $regimentoJson = is_array($regimentoDecoded)
+                    ? json_encode($regimentoDecoded, JSON_UNESCAPED_UNICODE)
+                    : trim((string)$regimentoRaw);
+                if (!empty($regimentoJson)) {
+                    $prompt .= "- Regimento Interno Completo (JSON para consulta e fundamentação dos artigos pertinentes):\n{$regimentoJson}\n\n";
+                }
+            }
+        }
+
         $prompt .= "Retorne apenas o JSON correspondente ao schema solicitado, sem marcações markdown de bloco de código.";
 
         // 7a. Fluxo novo: provedores cadastrados com fallback/balanceamento
