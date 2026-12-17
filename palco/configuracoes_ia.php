@@ -229,16 +229,27 @@ require_once "classes/repositorio.php";
                             </div>
                         </div>
 
-                        <div class="row" style="margin-bottom: 5px;">
+                        <div class="row" style="margin-top: 10px; margin-bottom: 5px;">
                             <div class="col s12">
                                 <?php $enviarReg = getConfigSistema('ia_enviar_regimento_completo'); ?>
-                                <label>
-                                    <input type="checkbox" id="iaEnviarRegimentoCompleto" <?php echo ($enviarReg !== '0') ? 'checked' : ''; ?>>
-                                    <span>Enviar JSON completo do Regimento Interno (<code>regimento/database.json</code>) junto ao contexto da IA</span>
-                                </label>
-                                <span class="helper-text" style="display: block; margin-left: 35px; color: #757575; font-size: 0.85rem;">
-                                    Melhora a fundamentação jurídica com todos os artigos (~114 KB). Desmarque caso use modelos com limite pequeno de contexto.
-                                </span>
+                                <div class="card-panel purple lighten-5" style="padding: 14px 16px; border-left: 4px solid #7b1fa2; margin: 0;">
+                                    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+                                        <div>
+                                            <strong style="color: #4a148c; display: block;">Enviar JSON completo do Regimento Interno para a IA</strong>
+                                            <span style="color: #616161; font-size: 0.85rem;">
+                                                Inclui <code>regimento/database.json</code> (~114 KB) no contexto para melhorar a fundamentação jurídica. Desligue se usar modelos com limite pequeno de contexto.
+                                            </span>
+                                        </div>
+                                        <div class="switch">
+                                            <label>
+                                                Não
+                                                <input type="checkbox" id="iaEnviarRegimentoCompleto" <?php echo ($enviarReg !== '0') ? 'checked' : ''; ?>>
+                                                <span class="lever"></span>
+                                                Sim
+                                            </label>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </form>
