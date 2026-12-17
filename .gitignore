@@ -17,4 +17,11 @@ classes/key.php
 .vscode/
 *.swp
 
+# Arquivos temporários de debug/testes
+*_flysky.txt
+doc_*.json
+rail_resp*.json
+t.sh
+t[0-9]*.sh
+
 addons/
